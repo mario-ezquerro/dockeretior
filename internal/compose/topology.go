@@ -19,50 +19,49 @@ func BuildTopologyGraph(stack *ComposeStack) *TopologyGraph {
 		Dependents:      make(map[string][]string),
 	}
 
-	inDegree := make(map[string]int)  // how many depend on this service
-	outDegree := make(map[string]int) // how many this service depends on
+	inDegree := make(map[string]int)  // how many known services depend on this service
+	outDegree := make(map[string]int) // how many services this service depends on
 
 	for name, svc := range stack.Services {
-		graph.AllDependencies[name] = svc.DependsOn
-		outDegree[name] = len(svc.DependsOn)
+		depsCopy := make([]string, len(svc.DependsOn))
+		copy(depsCopy, svc.DependsOn)
+		sort.Strings(depsCopy)
+		graph.AllDependencies[name] = depsCopy
+		outDegree[name] = len(depsCopy)
 		if _, ok := inDegree[name]; !ok {
 			inDegree[name] = 0
 		}
-		for _, dep := range svc.DependsOn {
+		for _, dep := range depsCopy {
+			if _, exists := stack.Services[dep]; !exists {
+				continue
+			}
 			graph.Dependents[dep] = append(graph.Dependents[dep], name)
 			inDegree[dep]++
 		}
+	}
+
+	for dep := range graph.Dependents {
+		sort.Strings(graph.Dependents[dep])
 	}
 
 	// Classify into tiers
 	var rootSvcs, middleSvcs, leafSvcs []string
 
 	for name, svc := range stack.Services {
-		// Is it a database/store?
 		isDB := isDatabaseOrStore(name, svc.Image)
 
 		if outDegree[name] == 0 && (inDegree[name] > 0 || isDB) {
-			// Leaf / Data store (other services depend on it, or it's a known DB)
 			leafSvcs = append(leafSvcs, name)
 		} else if inDegree[name] == 0 {
-			// Root / Ingress / Frontend
 			rootSvcs = append(rootSvcs, name)
 		} else {
-			// Middle-tier API / Worker
 			middleSvcs = append(middleSvcs, name)
 		}
 	}
 
-	// Sort alphabetically for deterministic ordering
 	sort.Strings(rootSvcs)
 	sort.Strings(middleSvcs)
 	sort.Strings(leafSvcs)
-
-	// If everything was classified in one tier, distribute reasonably
-	if len(rootSvcs) == 0 && len(middleSvcs) > 0 {
-		rootSvcs = append(rootSvcs, middleSvcs[0])
-		middleSvcs = middleSvcs[1:]
-	}
 
 	graph.RootServices = rootSvcs
 	graph.MiddleServices = middleSvcs
@@ -110,6 +109,13 @@ func BuildTopologyGraph(stack *ComposeStack) *TopologyGraph {
 	return graph
 }
 
+func pluralize(n int, singular, plural string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", singular)
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
 // RenderTopologyASCII generates an ASCII visual map of the compose services and connections.
 func RenderTopologyASCII(stack *ComposeStack, graph *TopologyGraph, maxWidth int) string {
 	if stack == nil || len(stack.Services) == 0 {
@@ -118,43 +124,53 @@ func RenderTopologyASCII(stack *ComposeStack, graph *TopologyGraph, maxWidth int
 
 	var sb strings.Builder
 
-	// 1. Render summary header
-	sb.WriteString(fmt.Sprintf(" 📦 STACK: %s (%d servicios, %d redes, %d volúmenes)\n\n",
-		stack.FileName, len(stack.Services), len(stack.Networks), len(stack.Volumes)))
+	// 1. Render summary header with proper singular/plural
+	sb.WriteString(fmt.Sprintf(" 📦 STACK: %s (%s, %s, %s)\n\n",
+		stack.FileName,
+		pluralize(len(stack.Services), "servicio", "servicios"),
+		pluralize(len(stack.Networks), "red", "redes"),
+		pluralize(len(stack.Volumes), "volumen", "volúmenes"),
+	))
 
 	// 2. Render each tier with connection arrows
 	for tierIdx, tier := range graph.Tiers {
-		// Tier Label
 		sb.WriteString(fmt.Sprintf(" ── Nivel %d: %s ──\n", tier.Level, tier.Label))
 
-		// Render service boxes in this tier
 		var boxes [][]string
 		for _, svc := range tier.Services {
 			box := formatServiceBox(svc, 32)
 			boxes = append(boxes, box)
 		}
 
-		// Arrange boxes side-by-side if terminal width allows, otherwise stacked
 		combinedBoxes := renderSideBySideBoxes(boxes, maxWidth-4)
 		for _, line := range combinedBoxes {
 			sb.WriteString("  " + line + "\n")
 		}
 
-		// If there is a next tier, draw connection arrows
 		if tierIdx < len(graph.Tiers)-1 {
 			sb.WriteString("            │\n")
 			sb.WriteString("            ▼ (depends_on)\n")
 		}
 	}
 
-	// 3. Render textual dependency matrix
+	// 3. Render deterministic textual dependency matrix
 	sb.WriteString("\n ── Mapa de Dependencias y Enlaces ────────────────────────\n")
+	svcNames := make([]string, 0, len(stack.Services))
+	for name := range stack.Services {
+		svcNames = append(svcNames, name)
+	}
+	sort.Strings(svcNames)
+
 	hasDeps := false
-	for svcName, svc := range stack.Services {
+	for _, svcName := range svcNames {
+		svc := stack.Services[svcName]
 		if len(svc.DependsOn) > 0 {
 			hasDeps = true
+			deps := make([]string, len(svc.DependsOn))
+			copy(deps, svc.DependsOn)
+			sort.Strings(deps)
 			sb.WriteString(fmt.Sprintf("  • %-16s ──depends_on──▶ [%s]\n",
-				svcName, strings.Join(svc.DependsOn, ", ")))
+				svcName, strings.Join(deps, ", ")))
 		}
 	}
 	if !hasDeps {
@@ -164,6 +180,49 @@ func RenderTopologyASCII(stack *ComposeStack, graph *TopologyGraph, maxWidth int
 	return sb.String()
 }
 
+func truncateCellWidth(s string, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	if runewidth.StringWidth(s) <= maxW {
+		return s
+	}
+	if maxW <= 3 {
+		var sb strings.Builder
+		cur := 0
+		for _, r := range s {
+			rw := runewidth.RuneWidth(r)
+			if cur+rw > maxW {
+				break
+			}
+			sb.WriteRune(r)
+			cur += rw
+		}
+		return sb.String()
+	}
+
+	var sb strings.Builder
+	cur := 0
+	for _, r := range s {
+		rw := runewidth.RuneWidth(r)
+		if cur+rw > maxW-3 {
+			break
+		}
+		sb.WriteRune(r)
+		cur += rw
+	}
+	sb.WriteString("...")
+	return sb.String()
+}
+
+func padCellWidth(s string, targetW int) string {
+	w := runewidth.StringWidth(s)
+	if w >= targetW {
+		return s
+	}
+	return s + strings.Repeat(" ", targetW-w)
+}
+
 func formatServiceBox(svc ServiceInfo, boxWidth int) []string {
 	if boxWidth < 28 {
 		boxWidth = 28
@@ -171,29 +230,22 @@ func formatServiceBox(svc ServiceInfo, boxWidth int) []string {
 
 	icon := "📦"
 	if isDatabaseOrStore(svc.Name, svc.Image) {
-		icon = "🗄️ "
+		icon = "🗄"
 	} else if strings.Contains(strings.ToLower(svc.Name), "api") || strings.Contains(strings.ToLower(svc.Name), "app") {
 		icon = "🚀"
 	} else if strings.Contains(strings.ToLower(svc.Name), "web") || strings.Contains(strings.ToLower(svc.Name), "proxy") || strings.Contains(strings.ToLower(svc.Name), "traefik") || strings.Contains(strings.ToLower(svc.Name), "nginx") {
 		icon = "🌐"
 	}
 
-	title := fmt.Sprintf("%s %s", icon, svc.Name)
-	if runewidth.StringWidth(title) > boxWidth-4 {
-		title = title[:min(len(title), boxWidth-7)] + "..."
-	}
-
 	innerW := boxWidth - 4
 	topBorder := "┌" + strings.Repeat("─", boxWidth-2) + "┐"
 	botBorder := "└" + strings.Repeat("─", boxWidth-2) + "┘"
 
-	line1 := fmt.Sprintf("│ %-*s │", innerW, title)
+	title := fmt.Sprintf("%s %s", icon, svc.Name)
+	line1 := fmt.Sprintf("│ %s │", padCellWidth(truncateCellWidth(title, innerW), innerW))
 
 	imgStr := "img: " + svc.Image
-	if len(imgStr) > innerW {
-		imgStr = imgStr[:innerW-3] + "..."
-	}
-	line2 := fmt.Sprintf("│ %-*s │", innerW, imgStr)
+	line2 := fmt.Sprintf("│ %s │", padCellWidth(truncateCellWidth(imgStr, innerW), innerW))
 
 	extraStr := ""
 	if len(svc.Ports) > 0 {
@@ -203,10 +255,7 @@ func formatServiceBox(svc ServiceInfo, boxWidth int) []string {
 	} else if len(svc.Networks) > 0 {
 		extraStr = "net: " + strings.Join(svc.Networks, ",")
 	}
-	if len(extraStr) > innerW {
-		extraStr = extraStr[:innerW-3] + "..."
-	}
-	line3 := fmt.Sprintf("│ %-*s │", innerW, extraStr)
+	line3 := fmt.Sprintf("│ %s │", padCellWidth(truncateCellWidth(extraStr, innerW), innerW))
 
 	return []string{topBorder, line1, line2, line3, botBorder}
 }

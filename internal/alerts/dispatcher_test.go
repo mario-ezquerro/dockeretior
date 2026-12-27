@@ -2,8 +2,10 @@ package alerts
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,42 +15,55 @@ import (
 )
 
 func TestFormatAlertMessage(t *testing.T) {
-	payload := AlertPayload{
-		ServerName:     "production-01",
-		Title:          "Contenedor 'api' terminado por OOM Killer (Exit 137)",
-		Target:         "api",
-		Severity:       autodoctor.SeverityCritical,
-		RootCause:      "Presión de memoria. Límite alcanzado.",
-		Recommendation: "Incrementar memory en compose.yml.",
-		Timestamp:      time.Date(2026, 10, 1, 14, 0, 0, 0, time.UTC),
+	cases := []struct {
+		sev  autodoctor.Severity
+		icon string
+	}{
+		{autodoctor.SeverityCritical, "🚨"},
+		{autodoctor.SeverityWarning, "⚠️"},
+		{autodoctor.SeverityInfo, "ℹ️"},
+		{autodoctor.SeverityOK, "✅"},
 	}
-
-	msg := FormatAlertMessage("production-01", payload)
-	if !strings.Contains(msg, "🚨 Dockeretior Alert") {
-		t.Errorf("expected alert header")
-	}
-	if !strings.Contains(msg, "production-01") {
-		t.Errorf("expected host name in alert")
-	}
-	if !strings.Contains(msg, "CRITICAL") {
-		t.Errorf("expected severity in alert")
+	for _, tc := range cases {
+		payload := AlertPayload{
+			ServerName:     "production-01",
+			Title:          "Test issue",
+			Target:         "api",
+			Severity:       tc.sev,
+			RootCause:      "Cause",
+			Recommendation: "Fix",
+			Timestamp:      time.Date(2026, 10, 1, 14, 0, 0, 0, time.UTC),
+		}
+		msg := FormatAlertMessage("production-01", payload)
+		if !strings.HasPrefix(msg, tc.icon+" Dockeretior Alert") {
+			t.Errorf("expected prefix %q for severity %s, got %q", tc.icon, tc.sev, msg)
+		}
 	}
 }
 
-func TestWebhookDispatch(t *testing.T) {
-	var receivedBody string
+func TestWebhookAndTelegramDispatch(t *testing.T) {
+	var webhookBody, telegramBody string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		buf := make([]byte, 1024)
-		n, _ := r.Body.Read(buf)
-		receivedBody = string(buf[:n])
+		body, _ := io.ReadAll(r.Body)
+		if strings.HasPrefix(r.URL.Path, "/bot") {
+			telegramBody = string(body)
+		} else {
+			webhookBody = string(body)
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ts.Close()
 
+	origBase := telegramAPIBase
+	telegramAPIBase = ts.URL
+	defer func() { telegramAPIBase = origBase }()
+
 	cfg := AlertConfig{
-		Enabled:    true,
-		ServerName: "test-node",
-		WebhookURL: ts.URL,
+		Enabled:          true,
+		ServerName:       "test-node",
+		WebhookURL:       ts.URL + "/hook",
+		TelegramBotToken: "123:ABC",
+		TelegramChatID:   "999",
 	}
 
 	payload := AlertPayload{
@@ -57,21 +72,73 @@ func TestWebhookDispatch(t *testing.T) {
 		Target:         "Docker Storage",
 		Severity:       autodoctor.SeverityWarning,
 		RootCause:      "Over 90% full",
-		Recommendation: "Prune unused volumes",
+		Recommendation: "Prune unused images",
 		Timestamp:      time.Now(),
 	}
 
-	err := DispatchAlert(context.Background(), cfg, payload)
-	if err != nil {
+	if err := DispatchAlert(context.Background(), cfg, payload); err != nil {
 		t.Fatalf("unexpected error dispatching alert: %v", err)
 	}
-
-	if !strings.Contains(receivedBody, "Disk Full Warning") {
-		t.Errorf("expected webhook body to contain alert title, got: %s", receivedBody)
+	if !strings.Contains(webhookBody, "Disk Full Warning") {
+		t.Errorf("expected webhook body to contain title, got: %s", webhookBody)
+	}
+	if !strings.Contains(telegramBody, "chat_id=999") {
+		t.Errorf("expected telegram form body with chat_id, got: %s", telegramBody)
 	}
 }
 
-func TestConfigLoadAndSave(t *testing.T) {
+func TestDispatchHTTPErrorIncludesBody(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("upstream down"))
+	}))
+	defer ts.Close()
+
+	cfg := AlertConfig{Enabled: true, ServerName: "node", WebhookURL: ts.URL}
+	err := DispatchAlert(context.Background(), cfg, AlertPayload{Title: "x", Severity: autodoctor.SeverityCritical, Timestamp: time.Now()})
+	if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), "upstream down") {
+		t.Errorf("expected HTTP 502 error with body snippet, got: %v", err)
+	}
+}
+
+func TestDispatchReportCooldown(t *testing.T) {
+	hits := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	statePath := filepath.Join(t.TempDir(), "alerts_state.json")
+	cfg := AlertConfig{Enabled: true, ServerName: "node", WebhookURL: ts.URL}
+	rep := &autodoctor.HealthReport{
+		Issues: []autodoctor.Issue{
+			{ID: "crit-1", Severity: autodoctor.SeverityCritical, Title: "OOM", Target: "api"},
+			{ID: "warn-1", Severity: autodoctor.SeverityWarning, Title: "Port", Target: "db"},
+		},
+	}
+
+	sent, err := DispatchReport(context.Background(), cfg, rep, statePath, time.Hour)
+	if err != nil || sent != 1 || hits != 1 {
+		t.Fatalf("first dispatch: sent=%d hits=%d err=%v", sent, hits, err)
+	}
+
+	// Second call inside cooldown must NOT resend
+	sent, err = DispatchReport(context.Background(), cfg, rep, statePath, time.Hour)
+	if err != nil || sent != 0 || hits != 1 {
+		t.Fatalf("second dispatch inside cooldown: sent=%d hits=%d err=%v", sent, hits, err)
+	}
+
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatalf("stat statePath failed: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("expected state file perm 0600, got %o", info.Mode().Perm())
+	}
+}
+
+func TestConfigLoadAndSavePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfgPath := filepath.Join(tmpDir, "test_alerts.json")
 
@@ -87,11 +154,16 @@ func TestConfigLoadAndSave(t *testing.T) {
 		t.Fatalf("failed to save config: %v", err)
 	}
 
-	loaded := LoadAlertConfig(cfgPath)
-	if !loaded.Enabled || loaded.ServerName != "custom-server-01" {
-		t.Errorf("loaded config does not match saved config")
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat failed: %v", err)
 	}
-	if loaded.TelegramChatID != "-100123456789" {
-		t.Errorf("telegram chat ID mismatch")
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("expected config file mode 0600, got %o", info.Mode().Perm())
+	}
+
+	loaded := LoadAlertConfig(cfgPath)
+	if !loaded.Enabled || loaded.ServerName != "custom-server-01" || loaded.TelegramChatID != "-100123456789" {
+		t.Errorf("loaded config mismatch: %+v", loaded)
 	}
 }

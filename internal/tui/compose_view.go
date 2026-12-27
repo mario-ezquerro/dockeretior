@@ -41,7 +41,7 @@ func renderComposeView(
 			}
 		}
 		lines = append(lines, "")
-		lines = append(lines, padOrTruncate(HelpBarStyle.Render("[q / Esc: Volver al visor Compose]"), width))
+		lines = append(lines, padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[q / Esc: Volver al visor Compose]"), width))
 		for len(lines) < height {
 			lines = append(lines, strings.Repeat(" ", width))
 		}
@@ -154,7 +154,7 @@ func renderComposeView(
 	}
 
 	// 5. Bottom Instructions Bar
-	botBar := HelpBarStyle.Render("[↑/↓: Mover] [Enter: Cargar/Entrar] [t: Topología visual] [u: Up -d] [d: Down] [q: Menú]")
+	botBar := lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓: Mover] [Enter: Cargar/Entrar] [t: Topología visual] [u: Up -d] [d: Down] [q: Menú]")
 	lines = append(lines, padOrTruncate(botBar, width))
 
 	// Ensure exact height

@@ -1,0 +1,17 @@
+[Unit]
+Description=Dockeretior OpenTelemetry Host & Container Metrics Daemon
+Documentation=https://github.com/mario-ezquerro/dockeretior/blob/main/docs/PROMETHEUS.md
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/sysconfig/dockeretior
+ExecStart=/usr/bin/dockeretior --daemon
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target

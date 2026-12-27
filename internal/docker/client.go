@@ -1,7 +1,9 @@
 package docker
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,11 +17,13 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/system"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/pkg/stdcopy"
 )
 
 // Client wraps the official Docker engine client.
 type Client struct {
-	cli *client.Client
+	cli     *client.Client
+	tracker *MetricsTracker
 }
 
 // detectDockerSocket looks for standard Docker sockets across Linux, macOS (Intel & Apple Silicon), Docker Desktop, OrbStack, and Colima.
@@ -86,7 +90,10 @@ func NewClient() (*Client, error) {
 		return nil, fmt.Errorf("failed to ping docker daemon: %w", err)
 	}
 
-	return &Client{cli: cli}, nil
+	return &Client{
+		cli:     cli,
+		tracker: NewMetricsTracker(),
+	}, nil
 }
 
 // ListContainers returns containers (either running only or all if all is true).
@@ -143,6 +150,45 @@ func (c *Client) GetContainerLogs(ctx context.Context, id string, tail string) (
 	return c.cli.ContainerLogs(ctx, id, opts)
 }
 
+const maxLogBytes = 2 << 20 // 2 MiB cap to avoid unbounded memory usage
+
+// DemultiplexLogs decodes Docker's stdout/stderr log stream (handling TTY vs multiplexed frames).
+func DemultiplexLogs(r io.Reader, isTTY bool) (string, error) {
+	limited := io.LimitReader(r, maxLogBytes)
+	if isTTY {
+		data, err := io.ReadAll(limited)
+		if err != nil {
+			return string(data), err
+		}
+		return string(data), nil
+	}
+
+	var buf bytes.Buffer
+	if _, err := stdcopy.StdCopy(&buf, &buf, limited); err != nil {
+		return buf.String(), err
+	}
+	return buf.String(), nil
+}
+
+// FetchContainerLogs fetches and demultiplexes the tail logs of a container.
+func (c *Client) FetchContainerLogs(ctx context.Context, id string, tail string) (string, error) {
+	inspectCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var isTTY bool
+	if insp, err := c.InspectContainer(inspectCtx, id); err == nil && insp.Config != nil {
+		isTTY = insp.Config.Tty
+	}
+
+	reader, err := c.GetContainerLogs(ctx, id, tail)
+	if err != nil {
+		return "", err
+	}
+	defer reader.Close()
+
+	return DemultiplexLogs(reader, isTTY)
+}
+
 // ServerInfo returns system information from the Docker daemon.
 func (c *Client) ServerInfo(ctx context.Context) (system.Info, error) {
 	return c.cli.Info(ctx)
@@ -153,18 +199,27 @@ func (c *Client) DiskUsage(ctx context.Context) (types.DiskUsage, error) {
 	return c.cli.DiskUsage(ctx, types.DiskUsageOptions{})
 }
 
-// PruneUnused removes dangling images and unused build cache, returning freed bytes.
+// PruneUnused removes dangling images and unused build cache, returning freed bytes and any errors.
+// Volumes are intentionally excluded to avoid accidental data loss.
 func (c *Client) PruneUnused(ctx context.Context) (uint64, error) {
 	var totalFreed uint64
+	var errs []error
+
 	imgReport, err := c.cli.ImagesPrune(ctx, filters.NewArgs())
-	if err == nil {
+	if err != nil {
+		errs = append(errs, fmt.Errorf("images prune: %w", err))
+	} else {
 		totalFreed += imgReport.SpaceReclaimed
 	}
+
 	cacheReport, err := c.cli.BuildCachePrune(ctx, types.BuildCachePruneOptions{})
-	if err == nil {
+	if err != nil {
+		errs = append(errs, fmt.Errorf("build cache prune: %w", err))
+	} else {
 		totalFreed += cacheReport.SpaceReclaimed
 	}
-	return totalFreed, nil
+
+	return totalFreed, errors.Join(errs...)
 }
 
 // Close closes the underlying docker client transport.

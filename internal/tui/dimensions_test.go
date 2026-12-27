@@ -1,30 +1,110 @@
 package tui
 
 import (
-	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/docker/docker/api/types"
+	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
+	"github.com/mario-ezquerro/dockeretior/internal/compose"
+	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/history"
 	"github.com/mattn/go-runewidth"
 )
 
+func assertFitsBounds(t *testing.T, label, out string, w, h int) {
+	t.Helper()
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		visWidth := runewidth.StringWidth(stripANSI(line))
+		if visWidth > w {
+			t.Errorf("[%s %dx%d] Line %d exceeds width %d! visWidth=%d: %q", label, w, h, i, w, visWidth, line)
+		}
+	}
+	if len(lines) > h {
+		t.Errorf("[%s %dx%d] Total lines %d exceeds height %d!", label, w, h, len(lines), h)
+	}
+}
+
 func TestDimensionsFit(t *testing.T) {
-	cli, err := docker.NewClient()
-	if err != nil {
-		t.Skip("docker not available")
-	}
-	defer cli.Close()
-
-	containers, err := cli.ListContainers(context.Background(), true)
-	if err != nil {
-		t.Fatalf("list error: %v", err)
+	containers := []types.Container{
+		{ID: "60ee145d3271abcd", Names: []string{"/web-frontend"}, Image: "nginx:1.27-alpine", State: "running", Status: "Up 2 hours", Ports: []types.Port{{IP: "0.0.0.0", PublicPort: 80, PrivatePort: 80}}},
+		{ID: "91ff22334455beef", Names: []string{"/api-backend-service"}, Image: "mycompany/api:latest", State: "paused", Status: "Up 10 min (Paused)"},
+		{ID: "11aa22bb33cc44dd", Names: []string{"/postgres-db"}, Image: "postgres:16-alpine", State: "exited", Status: "Exited (137) 2 days ago"},
 	}
 
-	testSizes := []struct {
-		w int
-		h int
-	}{
+	metrics := &docker.ContainerMetrics{
+		ContainerID:  containers[0].ID,
+		Name:         "web-frontend",
+		State:        "running",
+		IsRunning:    true,
+		CPUPercent:   32.5,
+		OnlineCPUs:   4,
+		CPUSparkline: []float64{5, 10, 20, 32.5},
+		MemUsage:     128 << 20,
+		MemLimit:     1 << 30,
+		MemPercent:   12.5,
+		NetRxBytes:   2 << 20,
+		NetTxBytes:   1 << 20,
+		PIDs:         18,
+		IPAddress:    "172.18.0.5",
+		NetworkName:  "web",
+		Ports:        "80->80",
+		Uptime:       "Up 2 hours",
+	}
+
+	report := &autodoctor.HealthReport{
+		HealthScore: 55,
+		HealthLabel: "Crítico",
+		HealthBadge: "🔴",
+		GeneratedAt: time.Now(),
+		Subsystems: []autodoctor.SubsystemStatus{
+			{Name: "Docker Engine", Status: autodoctor.SeverityOK, Summary: "Docker v27.0.0, 4 CPUs"},
+			{Name: "Seguridad", Status: autodoctor.SeverityCritical, Summary: "1 alerta crítica"},
+		},
+		TopActions: []autodoctor.Issue{
+			{Severity: autodoctor.SeverityCritical, Title: "Privileged container", Target: "builder", RootCause: "privileged=true", Recommendation: "Remove flag"},
+			{Severity: autodoctor.SeverityWarning, Title: "DB port exposed", Target: "postgres", RootCause: "0.0.0.0", Recommendation: "Bind to 127.0.0.1"},
+		},
+		Trends: []history.TrendFinding{
+			{Target: "postgres", Metric: "Consumo de RAM", ChangeText: "+60%", IsWarning: true},
+		},
+		Storage: autodoctor.StorageAudit{TotalReclaimableBytes: 8 << 30},
+	}
+
+	ds := daemon.Status{
+		Backend:       daemon.BackendSystemdSystem,
+		UnitInstalled: true,
+		UnitPath:      daemon.SystemUnitPath,
+		Active:        true,
+		ActiveState:   "active",
+		Enabled:       true,
+		EnabledState:  "enabled",
+		PID:           1234,
+		ListenAddr:    ":8080",
+		MetricsURL:    "http://127.0.0.1:8080/metrics",
+		HealthOK:      true,
+		RawStatus:     "● dockeretior.service - Active (running)",
+	}
+
+	stack := &compose.ComposeStack{
+		FileName: "docker-compose.yml",
+		Services: map[string]compose.ServiceInfo{
+			"api":      {Name: "api", Image: "mycompany/api:v1", Ports: []string{"8080:8080"}, DependsOn: []string{"postgres"}},
+			"postgres": {Name: "postgres", Image: "postgres:16-alpine", Volumes: []string{"pg:/data"}},
+		},
+		Networks: []string{"internal"},
+		Volumes:  []string{"pg"},
+	}
+	proj := &compose.ComposeProject{
+		FileName: stack.FileName,
+		Stack:    stack,
+		Graph:    compose.BuildTopologyGraph(stack),
+	}
+
+	testSizes := []struct{ w, h int }{
 		{80, 24},
 		{90, 24},
 		{100, 24},
@@ -34,45 +114,21 @@ func TestDimensionsFit(t *testing.T) {
 		{140, 40},
 	}
 
+	longLog := strings.Repeat("2026-10-01T12:00:00Z INFO sample log entry with extra text for truncation testing\n", 40)
+	longJSON := strings.Repeat("  \"key\": \"value with long content that should truncate cleanly\",\n", 40)
+	longMetrics := strings.Repeat("container_cpu_usage_seconds_total{name=\"api\"} 42.5\n", 40)
+
 	for _, sz := range testSizes {
-		out := renderContainersDashboard(containers, 0, nil, nil, true, "", false, false, sz.w, sz.h)
-		lines := strings.Split(out, "\n")
-
-		for i, line := range lines {
-			visWidth := runewidth.StringWidth(stripANSI(line))
-			if visWidth > sz.w {
-				t.Errorf("[%dx%d] Line %d exceeds width %d! visWidth=%d: %q", sz.w, sz.h, i, sz.w, visWidth, line)
-			}
-		}
-
-		if len(lines) > sz.h+1 {
-			t.Errorf("[%dx%d] Total lines %d exceeds height %d!", sz.w, sz.h, len(lines), sz.h)
-		}
-
-		// Also verify AutoDoctor view fits dimensions perfectly
-		docOut := renderAutoDoctorView(nil, false, "Test status", sz.w, sz.h)
-		docLines := strings.Split(docOut, "\n")
-		for i, line := range docLines {
-			visWidth := runewidth.StringWidth(stripANSI(line))
-			if visWidth > sz.w {
-				t.Errorf("[AutoDoctor %dx%d] Line %d exceeds width %d! visWidth=%d: %q", sz.w, sz.h, i, sz.w, visWidth, line)
-			}
-		}
-		if len(docLines) > sz.h+1 {
-			t.Errorf("[AutoDoctor %dx%d] Total lines %d exceeds height %d!", sz.w, sz.h, len(docLines), sz.h)
-		}
-
-		// Also verify Compose view fits dimensions perfectly (both file mode and topology mode)
-		compOut := renderComposeView(".", nil, nil, 0, false, "", "", sz.w, sz.h)
-		compLines := strings.Split(compOut, "\n")
-		for i, line := range compLines {
-			visWidth := runewidth.StringWidth(stripANSI(line))
-			if visWidth > sz.w {
-				t.Errorf("[Compose %dx%d] Line %d exceeds width %d! visWidth=%d: %q", sz.w, sz.h, i, sz.w, visWidth, line)
-			}
-		}
-		if len(compLines) > sz.h+1 {
-			t.Errorf("[Compose %dx%d] Total lines %d exceeds height %d!", sz.w, sz.h, len(compLines), sz.h)
-		}
+		assertFitsBounds(t, "MainMenu", renderMainMenuView(0, ds, false, report, len(containers), nil, "Ready", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "DaemonLogs", renderDaemonView(ds, false, 0, longLog, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "DaemonMetrics", renderDaemonView(ds, false, 1, longMetrics, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "Dashboard", renderContainersDashboard(containers, 0, metrics, report, false, "Status message", false, false, sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "HelpModal", renderContainersDashboard(containers, 0, metrics, report, false, "", false, true, sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "DeleteModal", renderContainersDashboard(containers, 0, metrics, report, false, "", true, false, sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "AutoDoctor", renderAutoDoctorView(report, false, "Test status", 0, sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "ComposeFiles", renderComposeView("/srv/app", []compose.FileEntry{{Name: "docker-compose.yml", IsCompose: true, ServiceCount: 2}}, proj, 0, false, "", "", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "ComposeTopology", renderComposeView("/srv/app", nil, proj, 0, true, "", "", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "Logs", renderLogsView("web-frontend", longLog, 5, sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "Inspect", renderInspectView(longJSON, 5, sz.w, sz.h), sz.w, sz.h)
 	}
 }

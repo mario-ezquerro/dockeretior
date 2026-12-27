@@ -84,18 +84,23 @@ func renderContainersDashboard(
 	}
 	headerLine = padOrTruncate(headerLine, width)
 
-	// If Help Modal is open
+	isSelectedRun := isRunning(containers, cursor)
+	isSelectedPau := isPaused(containers, cursor)
+	bottomBar := padOrTruncate(RenderBottomBar(filterRunningOnly, isSelectedRun, isSelectedPau, width), width)
+
+	// If Help Modal is open (bounded strictly to width and height)
 	if showHelp {
 		modal := RenderHelpModal(width)
-		return headerLine + "\n\n" + modal + "\n\n" + RenderBottomBar(filterRunningOnly, isRunning(containers, cursor), isPaused(containers, cursor), width)
+		return fitModalFrame(headerLine, modal, bottomBar, width, height)
 	}
 
-	// If Delete Confirmation is active
+	// If Delete Confirmation is active (bounded strictly to width and height)
 	if confirmDelete && len(containers) > 0 && cursor < len(containers) {
 		c := containers[cursor]
 		name := getContainerName(c)
-		deleteModal := RenderDeleteConfirmModal(name, c.ID, width-6)
-		return headerLine + "\n\n" + deleteModal + "\n\n" + RenderBottomBar(filterRunningOnly, isRunning(containers, cursor), isPaused(containers, cursor), width)
+		modalWidth := max(40, width-6)
+		deleteModal := RenderDeleteConfirmModal(name, c.ID, modalWidth)
+		return fitModalFrame(headerLine, deleteModal, bottomBar, width, height)
 	}
 
 	// Calculate vertical budget
@@ -104,8 +109,8 @@ func renderContainersDashboard(
 		overhead = 3 // + 1 line status
 	}
 	availLines := height - overhead
-	if availLines < 16 {
-		availLines = 16
+	if availLines < 12 {
+		availLines = 12
 	}
 
 	// 2. Right Pane: 4 ASCII Windows filling availLines exactly
@@ -118,7 +123,6 @@ func renderContainersDashboard(
 	// 3. Left Pane: Table of Containers filling availLines exactly
 	leftLines := renderContainersTableLines(containers, cursor, leftWidth, availLines)
 
-	// Equalize lines to availLines
 	for len(leftLines) < availLines {
 		leftLines = append(leftLines, strings.Repeat(" ", leftWidth))
 	}
@@ -133,7 +137,7 @@ func renderContainersDashboard(
 	}
 
 	// 4. Combine Left and Right Panes line-by-line
-	var splitLines []string
+	splitLines := make([]string, 0, availLines)
 	for i := 0; i < availLines; i++ {
 		combined := leftLines[i] + "  " + rightLines[i]
 		splitLines = append(splitLines, padOrTruncate(combined, width))
@@ -146,12 +150,37 @@ func renderContainersDashboard(
 		statusLine = padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(SuccessColor).Render("⚡ "+statusMsg), width) + "\n"
 	}
 
-	// 6. Bottom Menu Bar with Function Keys
-	isSelectedRun := isRunning(containers, cursor)
-	isSelectedPau := isPaused(containers, cursor)
-	bottomBar := padOrTruncate(RenderBottomBar(filterRunningOnly, isSelectedRun, isSelectedPau, width), width)
-
 	return headerLine + "\n" + splitView + "\n" + statusLine + bottomBar
+}
+
+func fitModalFrame(headerLine, modal, bottomBar string, width, height int) string {
+	bodyBudget := height - 2
+	if bodyBudget < 1 {
+		bodyBudget = 1
+	}
+
+	modalLines := strings.Split(modal, "\n")
+	lines := make([]string, 0, height)
+	lines = append(lines, padOrTruncate(headerLine, width))
+
+	if len(modalLines) < bodyBudget {
+		topPad := (bodyBudget - len(modalLines)) / 2
+		for i := 0; i < topPad; i++ {
+			lines = append(lines, strings.Repeat(" ", width))
+		}
+	}
+	for _, ml := range modalLines {
+		if len(lines) >= height-1 {
+			break
+		}
+		lines = append(lines, padOrTruncate(ml, width))
+	}
+	for len(lines) < height-1 {
+		lines = append(lines, strings.Repeat(" ", width))
+	}
+	lines = append(lines, padOrTruncate(bottomBar, width))
+
+	return strings.Join(lines[:height], "\n")
 }
 
 func renderContainersTableLines(containers []types.Container, cursor int, width int, targetLines int) []string {
@@ -191,7 +220,6 @@ func renderContainersTableLines(containers []types.Container, cursor int, width 
 		return lines
 	}
 
-	// Visible table row capacity
 	maxRows := targetLines - 2
 	if maxRows < 1 {
 		maxRows = 1
@@ -213,13 +241,9 @@ func renderContainersTableLines(containers []types.Container, cursor int, width 
 			id = id[:colID]
 		}
 
-		name := getContainerName(c)
-		name = truncateString(name, colName)
+		name := truncateString(getContainerName(c), colName)
+		image := truncateString(c.Image, colImage)
 
-		image := c.Image
-		image = truncateString(image, colImage)
-
-		// Status with symbol
 		stateLower := strings.ToLower(c.State)
 		var statusDot string
 		var statusColor lipgloss.Color
@@ -237,11 +261,16 @@ func renderContainersTableLines(containers []types.Container, cursor int, width 
 		statusText := truncateString(c.Status, colStatus-3)
 		dotRendered := lipgloss.NewStyle().Foreground(statusColor).Render(statusDot) + " "
 
-		// Ports
+		// Deduplicate published ports (IPv4 + IPv6 bindings)
 		var ports []string
+		seenPorts := make(map[string]struct{})
 		for _, p := range c.Ports {
 			if p.PublicPort > 0 {
-				ports = append(ports, fmt.Sprintf("%d->%d", p.PublicPort, p.PrivatePort))
+				entry := fmt.Sprintf("%d->%d", p.PublicPort, p.PrivatePort)
+				if _, exists := seenPorts[entry]; !exists {
+					seenPorts[entry] = struct{}{}
+					ports = append(ports, entry)
+				}
 			}
 		}
 		portsStr := strings.Join(ports, ",")
@@ -267,7 +296,6 @@ func renderContainersTableLines(containers []types.Container, cursor int, width 
 		}
 	}
 
-	// Pad with empty rows to fill targetLines exactly
 	for len(lines) < targetLines {
 		lines = append(lines, strings.Repeat(" ", width))
 	}
@@ -335,14 +363,37 @@ func formatInspectJSON(data types.ContainerJSON) string {
 		return fmt.Sprintf("Error formateando JSON: %v", err)
 	}
 	lines := strings.Split(string(b), "\n")
-	if len(lines) > 60 {
-		return strings.Join(lines[:60], "\n") + fmt.Sprintf("\n... (%d líneas adicionales)", len(lines)-60)
+	if len(lines) > 500 {
+		return strings.Join(lines[:500], "\n") + fmt.Sprintf("\n... (%d líneas adicionales)", len(lines)-500)
 	}
 	return string(b)
 }
 
-func renderInspectView(jsonText string, width int, height int) string {
-	lines := strings.Split(jsonText, "\n")
-	return DrawASCIIBox("INSPECCIÓN DETALLADA DEL CONTENEDOR (JSON)", lines, width, height-3, lipgloss.Color("#38BDF8"), PrimaryColor) +
-		"\n\n" + HelpBarStyle.Render("[Esc / q: Volver a la lista de contenedores]")
+func renderInspectView(jsonText string, scroll int, width int, height int) string {
+	if width < 50 {
+		width = 80
+	}
+	if height < 10 {
+		height = 24
+	}
+
+	allLines := strings.Split(jsonText, "\n")
+	boxHeight := height - 2 // box + footer line
+	if boxHeight < 5 {
+		boxHeight = 5
+	}
+	contentCapacity := boxHeight - 2
+	maxScroll := max(0, len(allLines)-contentCapacity)
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	end := min(len(allLines), scroll+contentCapacity)
+	visible := allLines[scroll:end]
+
+	box := DrawASCIIBox("INSPECCIÓN DETALLADA DEL CONTENEDOR (JSON)", visible, width, boxHeight, lipgloss.Color("#38BDF8"), PrimaryColor)
+	footer := padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓/PgUp/PgDn: Scroll] [Esc / q / Enter: Volver]"), width)
+	return box + "\n\n" + footer
 }

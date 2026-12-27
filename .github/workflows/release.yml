@@ -19,7 +19,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: 'go.mod'
           cache: true
 
       - name: Install Dependencies
@@ -28,16 +28,18 @@ jobs:
       - name: Vet & Test
         run: |
           go vet ./...
-          go test -v ./...
+          go test -race -v ./...
 
       - name: Build Binaries
         run: make build
 
   release:
-    name: Create GitHub Release
+    name: Create GitHub Release & RPMs
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -45,10 +47,14 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: 'go.mod'
 
-      - name: Cross-Compile Multi-Arch Binaries
+      - name: Install nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.2
+
+      - name: Cross-Compile Multi-Arch Binaries & RPM Packages
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
           # Linux AMD64
           GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/dockeretior-linux-amd64 ./cmd/dockeretior
@@ -59,17 +65,91 @@ jobs:
           # macOS Apple Silicon (M1/M2/M3/M4)
           GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/dockeretior-darwin-arm64 ./cmd/dockeretior
 
+          chmod +x packaging/scripts/*.sh
+          cp dist/dockeretior-linux-amd64 dist/dockeretior
+          VERSION="$VERSION" NFPM_ARCH=amd64 \
+            nfpm package -f packaging/nfpm.yaml -p rpm -t "dist/dockeretior-${VERSION}-1.x86_64.rpm"
+          cp dist/dockeretior-linux-arm64 dist/dockeretior
+          VERSION="$VERSION" NFPM_ARCH=arm64 \
+            nfpm package -f packaging/nfpm.yaml -p rpm -t "dist/dockeretior-${VERSION}-1.aarch64.rpm"
+          rm -f dist/dockeretior
+
           cd dist
           tar -czvf dockeretior-linux-amd64.tar.gz dockeretior-linux-amd64
           tar -czvf dockeretior-linux-arm64.tar.gz dockeretior-linux-arm64
           tar -czvf dockeretior-darwin-amd64.tar.gz dockeretior-darwin-amd64
           tar -czvf dockeretior-darwin-arm64.tar.gz dockeretior-darwin-arm64
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          sha256sum *.tar.gz *.rpm > SHA256SUMS.txt
+
+      - name: Upload RPM Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpms
+          path: dist/*.rpm
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.tar.gz
+            dist/*.rpm
             dist/SHA256SUMS.txt
           generate_release_notes: true
+
+  publish-rpm-repo:
+    name: Publish DNF/RPM Repo to GitHub Pages
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download RPM Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: rpms
+          path: rpms
+
+      - name: Build RPM Repository Metadata
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq createrepo-c
+          mkdir -p site/rpm/x86_64 site/rpm/aarch64
+          cp rpms/*.x86_64.rpm site/rpm/x86_64/
+          cp rpms/*.aarch64.rpm site/rpm/aarch64/
+          cp packaging/rpm/dockeretior.repo site/rpm/dockeretior.repo
+          createrepo_c site/rpm/x86_64
+          createrepo_c site/rpm/aarch64
+          cat > site/index.html <<'EOF'
+          <!doctype html>
+          <html lang="es">
+          <head><meta charset="utf-8"><title>Dockeretior RPM Repository</title></head>
+          <body>
+          <h1>Dockeretior DNF/RPM Repository</h1>
+          <pre>sudo dnf config-manager --add-repo https://mario-ezquerro.github.io/dockeretior/rpm/dockeretior.repo
+          sudo dnf install dockereitor   # o: sudo dnf install dockeretior</pre>
+          </body>
+          </html>
+          EOF
+
+      - name: Deploy to gh-pages branch
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin gh-pages 2>/dev/null || true
+          if git show-ref --verify --quiet refs/remotes/origin/gh-pages; then
+            git worktree add gh-pages origin/gh-pages
+          else
+            git worktree add --detach gh-pages
+            (cd gh-pages && git checkout --orphan gh-pages && git rm -rf .)
+          fi
+          rm -rf gh-pages/rpm gh-pages/index.html
+          cp -r site/* gh-pages/
+          touch gh-pages/.nojekyll
+          cd gh-pages
+          git add -A
+          git commit -m "chore(rpm): publish RPM repository for ${GITHUB_REF_NAME}" || echo "No changes"
+          git push origin HEAD:gh-pages

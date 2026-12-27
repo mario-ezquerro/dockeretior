@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -15,6 +16,14 @@ type RawComposeFile struct {
 	Services map[string]yaml.Node `yaml:"services"`
 	Networks yaml.Node            `yaml:"networks"`
 	Volumes  yaml.Node            `yaml:"volumes"`
+}
+
+// resolveAlias unwraps YAML alias nodes (with cycle guard).
+func resolveAlias(node *yaml.Node) *yaml.Node {
+	for depth := 0; node != nil && node.Kind == yaml.AliasNode && depth < 16; depth++ {
+		node = node.Alias
+	}
+	return node
 }
 
 // ParseComposeStack reads and parses a compose file into a structured ComposeStack.
@@ -52,17 +61,24 @@ func parseServiceNode(name string, node *yaml.Node) ServiceInfo {
 		Environment: make(map[string]string),
 	}
 
+	node = resolveAlias(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return svc
 	}
 
-	for i := 0; i < len(node.Content); i += 2 {
+	hasBuild := false
+	for i := 0; i+1 < len(node.Content); i += 2 {
 		key := node.Content[i].Value
-		valNode := node.Content[i+1]
+		valNode := resolveAlias(node.Content[i+1])
+		if valNode == nil {
+			continue
+		}
 
 		switch key {
 		case "image":
 			svc.Image = valNode.Value
+		case "build":
+			hasBuild = true
 		case "container_name":
 			svc.ContainerName = valNode.Value
 		case "command":
@@ -71,7 +87,10 @@ func parseServiceNode(name string, node *yaml.Node) ServiceInfo {
 			} else if valNode.Kind == yaml.SequenceNode {
 				var parts []string
 				for _, p := range valNode.Content {
-					parts = append(parts, p.Value)
+					p = resolveAlias(p)
+					if p != nil {
+						parts = append(parts, p.Value)
+					}
 				}
 				svc.Command = strings.Join(parts, " ")
 			}
@@ -92,42 +111,56 @@ func parseServiceNode(name string, node *yaml.Node) ServiceInfo {
 		}
 	}
 
+	if svc.Image == "" && hasBuild {
+		svc.Image = "(build)"
+	}
+
 	return svc
 }
 
 func parseDependsOn(node *yaml.Node) []string {
+	node = resolveAlias(node)
 	if node == nil {
 		return nil
 	}
 	var deps []string
 	if node.Kind == yaml.SequenceNode {
 		for _, item := range node.Content {
-			if item.Kind == yaml.ScalarNode {
+			item = resolveAlias(item)
+			if item != nil && item.Kind == yaml.ScalarNode {
 				deps = append(deps, item.Value)
 			}
 		}
 	} else if node.Kind == yaml.MappingNode {
-		for i := 0; i < len(node.Content); i += 2 {
+		for i := 0; i+1 < len(node.Content); i += 2 {
 			depName := node.Content[i].Value
 			deps = append(deps, depName)
 		}
 	}
+	sort.Strings(deps)
 	return deps
 }
 
 func parseEnvironment(node *yaml.Node) map[string]string {
 	env := make(map[string]string)
+	node = resolveAlias(node)
 	if node == nil {
 		return env
 	}
 	if node.Kind == yaml.MappingNode {
-		for i := 0; i < len(node.Content); i += 2 {
+		for i := 0; i+1 < len(node.Content); i += 2 {
 			k := node.Content[i].Value
-			v := node.Content[i+1].Value
-			env[k] = v
+			vNode := resolveAlias(node.Content[i+1])
+			if vNode != nil {
+				env[k] = vNode.Value
+			}
 		}
 	} else if node.Kind == yaml.SequenceNode {
 		for _, item := range node.Content {
+			item = resolveAlias(item)
+			if item == nil {
+				continue
+			}
 			val := item.Value
 			parts := strings.SplitN(val, "=", 2)
 			if len(parts) == 2 {
@@ -141,13 +174,17 @@ func parseEnvironment(node *yaml.Node) map[string]string {
 }
 
 func parseHealthcheck(node *yaml.Node) *HealthcheckInfo {
+	node = resolveAlias(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 	hc := &HealthcheckInfo{}
-	for i := 0; i < len(node.Content); i += 2 {
+	for i := 0; i+1 < len(node.Content); i += 2 {
 		key := node.Content[i].Value
-		val := node.Content[i+1]
+		val := resolveAlias(node.Content[i+1])
+		if val == nil {
+			continue
+		}
 		switch key {
 		case "test":
 			if val.Kind == yaml.ScalarNode {
@@ -155,7 +192,10 @@ func parseHealthcheck(node *yaml.Node) *HealthcheckInfo {
 			} else if val.Kind == yaml.SequenceNode {
 				var parts []string
 				for _, p := range val.Content {
-					parts = append(parts, p.Value)
+					p = resolveAlias(p)
+					if p != nil {
+						parts = append(parts, p.Value)
+					}
 				}
 				hc.Test = strings.Join(parts, " ")
 			}
@@ -167,7 +207,7 @@ func parseHealthcheck(node *yaml.Node) *HealthcheckInfo {
 			hc.StartPeriod = val.Value
 		case "retries":
 			var r int
-			if fmt.Sscanf(val.Value, "%d", &r); r > 0 {
+			if _, err := fmt.Sscanf(val.Value, "%d", &r); err == nil && r > 0 {
 				hc.Retries = r
 			}
 		}
@@ -176,25 +216,32 @@ func parseHealthcheck(node *yaml.Node) *HealthcheckInfo {
 }
 
 func extractStringSequenceOrObjects(node *yaml.Node) []string {
+	node = resolveAlias(node)
 	if node == nil {
 		return nil
 	}
 	var results []string
 	if node.Kind == yaml.SequenceNode {
 		for _, item := range node.Content {
+			item = resolveAlias(item)
+			if item == nil {
+				continue
+			}
 			if item.Kind == yaml.ScalarNode {
 				results = append(results, item.Value)
 			} else if item.Kind == yaml.MappingNode {
 				// E.g. long syntax for ports or volumes
 				var target, published string
-				for i := 0; i < len(item.Content); i += 2 {
+				for i := 0; i+1 < len(item.Content); i += 2 {
 					k := item.Content[i].Value
-					v := item.Content[i+1].Value
+					vNode := resolveAlias(item.Content[i+1])
+					if vNode == nil {
+						continue
+					}
+					v := vNode.Value
 					if k == "target" || k == "container" {
 						target = v
-					} else if k == "published" || k == "host" {
-						published = v
-					} else if k == "source" {
+					} else if k == "published" || k == "host" || k == "source" {
 						published = v
 					}
 				}
@@ -210,17 +257,19 @@ func extractStringSequenceOrObjects(node *yaml.Node) []string {
 }
 
 func extractKeysOrList(node *yaml.Node) []string {
+	node = resolveAlias(node)
 	if node == nil {
 		return nil
 	}
 	var list []string
 	if node.Kind == yaml.MappingNode {
-		for i := 0; i < len(node.Content); i += 2 {
+		for i := 0; i+1 < len(node.Content); i += 2 {
 			list = append(list, node.Content[i].Value)
 		}
 	} else if node.Kind == yaml.SequenceNode {
 		for _, item := range node.Content {
-			if item.Kind == yaml.ScalarNode {
+			item = resolveAlias(item)
+			if item != nil && item.Kind == yaml.ScalarNode {
 				list = append(list, item.Value)
 			}
 		}

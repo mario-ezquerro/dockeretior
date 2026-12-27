@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -18,70 +19,124 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/alerts"
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
+	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/telemetry"
 	"github.com/mario-ezquerro/dockeretior/internal/tui"
 	"golang.org/x/term"
 )
 
+const appVersion = "1.4.0"
+
 // Supported hotkey trigger sequences
 var (
-	// Ctrl + Alt/Option + Space variations (ESC + NUL, ESC + Space, ESC + NBSP)
 	seqCtrlAltSpace1 = []byte{0x1b, 0x00}
 	seqCtrlAltSpace2 = []byte{0x1b, 0x20}
 	seqCtrlAltSpace3 = []byte{0x1b, 0xc2, 0xa0}
-
-	// Ctrl + Space (ASCII NUL)
-	seqCtrlSpace = []byte{0x00}
-
-	// Ctrl + \ (ASCII FS 0x1c - Universal Unix/macOS escape key)
+	seqCtrlSpace     = []byte{0x00}
 	seqCtrlBackslash = []byte{0x1c}
-
-	// Ctrl + ] (ASCII GS 0x1d)
-	seqCtrlBracket = []byte{0x1d}
-
-	// F12 key escape sequences across various terminal emulators
-	seqF12Standard = []byte{0x1b, '[', '2', '4', '~'}
-	seqF12VT       = []byte{0x1b, '[', '1', '1', '~'}
-	seqF12SS3      = []byte{0x1b, 'O', 'S'}
+	seqCtrlBracket   = []byte{0x1d}
+	seqF12Standard   = []byte{0x1b, '[', '2', '4', '~'}
 )
 
 func isTriggerSequence(b []byte) bool {
 	if len(b) == 0 {
 		return false
 	}
-
-	// Ctrl + \ (Universal & recommended for macOS)
-	if bytes.Equal(b, seqCtrlBackslash) {
+	if bytes.Equal(b, seqCtrlBackslash) || bytes.Equal(b, seqCtrlSpace) || bytes.Equal(b, seqCtrlBracket) {
 		return true
 	}
-
-	// Ctrl + Space
-	if bytes.Equal(b, seqCtrlSpace) {
-		return true
-	}
-
-	// Ctrl + ]
-	if bytes.Equal(b, seqCtrlBracket) {
-		return true
-	}
-
-	// Ctrl + Alt + Space sequences
-	if len(b) >= 2 && bytes.Equal(b[:2], seqCtrlAltSpace1) {
-		return true
-	}
-	if len(b) >= 2 && bytes.Equal(b[:2], seqCtrlAltSpace2) {
+	if len(b) >= 2 && (bytes.Equal(b[:2], seqCtrlAltSpace1) || bytes.Equal(b[:2], seqCtrlAltSpace2)) {
 		return true
 	}
 	if len(b) >= 3 && bytes.Equal(b[:3], seqCtrlAltSpace3) {
 		return true
 	}
+	return bytes.Equal(b, seqF12Standard)
+}
 
-	// F12 sequences
-	if bytes.Equal(b, seqF12Standard) || bytes.Equal(b, seqF12VT) || bytes.Equal(b, seqF12SS3) {
-		return true
+// chanReader provides a non-blocking, deadlock-free io.Reader fed by keyboard chunks.
+type chanReader struct {
+	ch        chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	buf       []byte
+}
+
+func newChanReader(bufferSize int) *chanReader {
+	if bufferSize <= 0 {
+		bufferSize = 64
+	}
+	return &chanReader{
+		ch:   make(chan []byte, bufferSize),
+		done: make(chan struct{}),
+	}
+}
+
+func (r *chanReader) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	cp := make([]byte, len(b))
+	copy(cp, b)
+
+	select {
+	case <-r.done:
+		return 0, io.ErrClosedPipe
+	default:
 	}
 
-	return false
+	select {
+	case r.ch <- cp:
+		return len(b), nil
+	case <-r.done:
+		return 0, io.ErrClosedPipe
+	default:
+		return len(b), nil
+	}
+}
+
+func (r *chanReader) Close() error {
+	r.closeOnce.Do(func() {
+		close(r.done)
+	})
+	return nil
+}
+
+func (r *chanReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	if len(r.buf) > 0 {
+		n := copy(p, r.buf)
+		r.buf = r.buf[n:]
+		r.mu.Unlock()
+		return n, nil
+	}
+	r.mu.Unlock()
+
+	select {
+	case data := <-r.ch:
+		n := copy(p, data)
+		if n < len(data) {
+			r.mu.Lock()
+			r.buf = append(r.buf, data[n:]...)
+			r.mu.Unlock()
+		}
+		return n, nil
+	case <-r.done:
+		select {
+		case data := <-r.ch:
+			n := copy(p, data)
+			if n < len(data) {
+				r.mu.Lock()
+				r.buf = append(r.buf, data[n:]...)
+				r.mu.Unlock()
+			}
+			return n, nil
+		default:
+			return 0, io.EOF
+		}
+	}
 }
 
 type Supervisor struct {
@@ -89,44 +144,94 @@ type Supervisor struct {
 	inMenu     bool
 	mu         sync.Mutex
 	tuiProgram *tea.Program
-	tuiStdinR  *io.PipeReader
-	tuiStdinW  *io.PipeWriter
-	dockerCli  *docker.Client
+	tuiInput   *chanReader
+	dockerAPI  docker.API
 	cmd        *exec.Cmd
+	done       chan struct{}
+	stopOnce   sync.Once
+	exitMsg    string
+}
+
+func (s *Supervisor) requestShutdown(msg string) {
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		if msg != "" {
+			s.exitMsg = msg
+		}
+		s.mu.Unlock()
+		close(s.done)
+	})
+}
+
+func findComposeFile(entries []compose.FileEntry) string {
+	priority := []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}
+	for _, want := range priority {
+		for _, e := range entries {
+			if !e.IsDir && e.IsCompose && filepath.Base(e.Path) == want {
+				return e.Path
+			}
+		}
+	}
+	for _, e := range entries {
+		if !e.IsDir && e.IsCompose {
+			return e.Path
+		}
+	}
+	return ""
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func main() {
 	supervisorFlag := flag.Bool("supervisor", false, "Inicia como supervisor PTY latente en segundo plano (Hot-Toggle)")
 	flag.BoolVar(supervisorFlag, "s", false, "Alias de --supervisor")
 	_ = flag.Bool("tui", true, "Lanza directamente la interfaz TUI (activo por defecto)")
+	containersFlag := flag.Bool("containers", false, "Abre la TUI directamente en el panel de contenedores en lugar del menú principal")
 	debugKeys := flag.Bool("debug-keys", false, "Modo diagnóstico: muestra los bytes exactos enviados por el teclado")
 	doctorFlag := flag.Bool("doctor", false, "Ejecuta AutoDoctor y muestra el informe de salud del servidor en consola")
-	composeFlag := flag.Bool("compose", false, "Analiza y muestra el mapa topológico del archivo Compose local")
+	composeFlag := flag.Bool("compose", false, "Analiza y muestra el mapa topológico del archivo Compose local (o ruta indicada)")
 	testAlertFlag := flag.Bool("test-alert", false, "Envía una notificación de prueba a los webhooks/Telegram configurados")
+	daemonFlag := flag.Bool("daemon", false, "Ejecuta el servidor OpenTelemetry/Prometheus en primer plano (puerto cAdvisor :8080, sin web UI)")
+	daemonCtlFlag := flag.String("daemon-ctl", "", "Control del daemon: start|stop|restart|enable|disable|status|install|uninstall|logs")
+	metricsAddrFlag := flag.String("metrics-addr", envOrDefault("DOCKERETIOR_METRICS_ADDR", ":8080"), "Dirección de escucha del endpoint OpenTelemetry/Prometheus")
+	otlpEndpointFlag := flag.String("otlp-endpoint", envOrDefault("DOCKERETIOR_OTLP_ENDPOINT", ""), "Endpoint OTLP HTTP opcional para enviar métricas push (ej: http://127.0.0.1:4318/v1/metrics)")
+	scrapeIntervalFlag := flag.String("scrape-interval", envOrDefault("DOCKERETIOR_SCRAPE_INTERVAL", "15s"), "Intervalo de muestreo de contenedores para OpenTelemetry")
+	auditIntervalFlag := flag.String("audit-interval", envOrDefault("DOCKERETIOR_AUDIT_INTERVAL", "60s"), "Intervalo de auditoría AutoDoctor para OpenTelemetry")
 	versionFlag := flag.Bool("version", false, "Muestra la versión de dockeretior")
 	flag.Parse()
 
 	if *versionFlag {
-		fmt.Println("dockeretior v1.3.0 (Interactive Docker Dashboard, AutoDoctor & Compose Topology)")
+		fmt.Printf("dockeretior v%s (Docker TUI, AutoDoctor, Compose Topology & OpenTelemetry Exporter)\n", appVersion)
 		return
 	}
 
-	// Modo diagnóstico de teclas para terminales
 	if *debugKeys {
 		runDebugKeys()
 		return
 	}
 
-	// Prueba de envío de alertas
+	if *daemonCtlFlag != "" {
+		if err := runDaemonCtl(*daemonCtlFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if *testAlertFlag {
 		cfg := alerts.LoadAlertConfig("")
 		fmt.Printf("Configuración de alertas (~/.dockeretior/alerts.json):\n")
 		fmt.Printf(" • Servidor : %s\n", cfg.ServerName)
 		fmt.Printf(" • Webhook  : %s\n", cfg.WebhookURL)
 		fmt.Printf(" • Telegram : Bot=%t, ChatID=%s\n", cfg.TelegramBotToken != "", cfg.TelegramChatID)
-		if cfg.WebhookURL == "" && cfg.TelegramBotToken == "" {
-			fmt.Println("⚠️  No hay ningún Webhook ni bot de Telegram configurado en ~/.dockeretior/alerts.json.")
-			fmt.Println("   Edita el archivo y define \"webhook_url\" o \"telegram_bot_token\" / \"telegram_chat_id\".")
+		if cfg.WebhookURL == "" && (cfg.TelegramBotToken == "" || cfg.TelegramChatID == "") {
+			fmt.Println("⚠️  No hay ningún Webhook ni bot de Telegram completo configurado en ~/.dockeretior/alerts.json.")
+			fmt.Println("   Edita el archivo y define \"webhook_url\" o \"telegram_bot_token\" + \"telegram_chat_id\".")
 			return
 		}
 		payload := alerts.AlertPayload{
@@ -148,20 +253,18 @@ func main() {
 		return
 	}
 
-	// Modo Compose Topológico directo en CLI
 	if *composeFlag {
-		cwd, _ := os.Getwd()
-		entries, err := compose.ScanDirectory(cwd)
-		if err != nil {
-			fmt.Printf("❌ Error explorando directorio: %v\n", err)
-			os.Exit(1)
-		}
 		var foundPath string
-		for _, e := range entries {
-			if !e.IsDir && e.IsCompose {
-				foundPath = e.Path
-				break
+		if flag.NArg() > 0 {
+			foundPath = flag.Arg(0)
+		} else {
+			cwd, _ := os.Getwd()
+			entries, err := compose.ScanDirectory(cwd)
+			if err != nil {
+				fmt.Printf("❌ Error explorando directorio: %v\n", err)
+				os.Exit(1)
 			}
+			foundPath = findComposeFile(entries)
 		}
 		if foundPath == "" {
 			fmt.Println("⚠️  No se encontró ningún archivo Compose (.yml / .yaml) en el directorio actual.")
@@ -178,34 +281,86 @@ func main() {
 	}
 
 	dockerCli, err := docker.NewClient()
+	var dockerAPI docker.API
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Aviso: Docker socket no detectado (%v). Ejecutando en modo desconectado.\n", err)
-	}
-	defer func() {
-		if dockerCli != nil {
+	} else if dockerCli != nil {
+		dockerAPI = dockerCli
+		defer func() {
 			_ = dockerCli.Close()
-		}
-	}()
+		}()
+	}
 
-	// Modo AutoDoctor directo en CLI (sin entrar en TUI interactiva)
+	if *daemonFlag {
+		scrapeDur, err := time.ParseDuration(*scrapeIntervalFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "⚠️  scrape-interval inválido (%s), usando 15s.\n", *scrapeIntervalFlag)
+			scrapeDur = 15 * time.Second
+		}
+		auditDur, err := time.ParseDuration(*auditIntervalFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "⚠️  audit-interval inválido (%s), usando 60s.\n", *auditIntervalFlag)
+			auditDur = 60 * time.Second
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+
+		cfg := telemetry.Config{
+			ListenAddr:     *metricsAddrFlag,
+			MetricsPath:    "/metrics",
+			OTLPEndpoint:   *otlpEndpointFlag,
+			ScrapeInterval: scrapeDur,
+			AuditInterval:  auditDur,
+			Version:        appVersion,
+		}
+		exp, err := telemetry.NewExporter(ctx, cfg, dockerAPI)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "❌ Error iniciando exportador OpenTelemetry: %v\n", err)
+			os.Exit(1)
+		}
+		srv := telemetry.NewServer(exp)
+		fmt.Printf("dockeretior daemon v%s escuchando en %s (endpoints: /metrics, /healthz; scrape=%s, audit=%s)\n",
+			appVersion, cfg.ListenAddr, cfg.ScrapeInterval, cfg.AuditInterval)
+		if cfg.OTLPEndpoint != "" {
+			fmt.Printf("OTLP HTTP push habilitado -> %s\n", cfg.OTLPEndpoint)
+		}
+		if err := srv.Run(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ Error en daemon OpenTelemetry: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("dockeretior daemon detenido limpiamente.")
+		return
+	}
+
 	if *doctorFlag {
-		if dockerCli == nil {
+		if dockerAPI == nil {
 			fmt.Println("❌ Error: No se puede conectar al socket de Docker.")
 			os.Exit(1)
 		}
-		rep, err := autodoctor.RunAudit(context.Background(), dockerCli)
+		rep, err := autodoctor.RunAudit(context.Background(), dockerAPI)
 		if err != nil {
 			fmt.Printf("❌ Error ejecutando diagnóstico: %v\n", err)
 			os.Exit(1)
 		}
 		printDoctorCLIReport(rep)
+
+		cfg := alerts.LoadAlertConfig("")
+		if cfg.Enabled {
+			sent, alertErr := alerts.DispatchReport(context.Background(), cfg, rep, "", 30*time.Minute)
+			if alertErr != nil {
+				fmt.Fprintf(os.Stderr, "⚠️  Error enviando alertas: %v\n", alertErr)
+			} else if sent > 0 {
+				fmt.Printf("🚨 Se enviaron %d alerta(s) crítica(s).\n", sent)
+			}
+		}
 		return
 	}
 
-	// Por defecto, ejecuta la interfaz TUI interactiva a pantalla completa
 	if !*supervisorFlag {
 		cwd, _ := os.Getwd()
-		p := tea.NewProgram(tui.NewApp(dockerCli, cwd), tea.WithAltScreen())
+		p := tea.NewProgram(tui.NewAppWithOptions(dockerAPI, cwd, tui.AppOptions{
+			StartInContainers: *containersFlag,
+		}), tea.WithAltScreen())
 		if _, err := p.Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error ejecutando TUI: %v\n", err)
 			os.Exit(1)
@@ -213,7 +368,63 @@ func main() {
 		return
 	}
 
-	// Supervisor PTY latente (si se especifica con --supervisor o -s)
+	exitMsg, exitCode := runSupervisor(dockerAPI)
+	if exitMsg != "" {
+		os.Stdout.WriteString(exitMsg)
+	}
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
+
+func runDaemonCtl(action string) error {
+	ctl := daemon.NewSystemManager()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var (
+		msg string
+		err error
+	)
+	switch action {
+	case "status":
+		st := ctl.Status(ctx)
+		fmt.Printf("Backend  : %s\n", st.Backend)
+		fmt.Printf("Unidad   : %s (instalada: %t)\n", st.UnitPath, st.UnitInstalled)
+		fmt.Printf("Estado   : %s (PID %d)\n", st.ActiveState, st.PID)
+		fmt.Printf("Arranque : %s\n", st.EnabledState)
+		fmt.Printf("Endpoint : %s (healthz OK: %t)\n", st.MetricsURL, st.HealthOK)
+		fmt.Printf("Resumen  : %s\n", st.Summary)
+		if st.RawStatus != "" {
+			fmt.Printf("\n%s\n", st.RawStatus)
+		}
+		return nil
+	case "start":
+		msg, err = ctl.Start(ctx)
+	case "stop":
+		msg, err = ctl.Stop(ctx)
+	case "restart":
+		msg, err = ctl.Restart(ctx)
+	case "enable":
+		msg, err = ctl.Enable(ctx)
+	case "disable":
+		msg, err = ctl.Disable(ctx)
+	case "install":
+		msg, err = ctl.Install(ctx)
+	case "uninstall":
+		msg, err = ctl.Uninstall(ctx)
+	case "logs":
+		msg, err = ctl.Logs(ctx, 80)
+	default:
+		return fmt.Errorf("acción desconocida %q (usa: start|stop|restart|enable|disable|status|install|uninstall|logs)", action)
+	}
+	if msg != "" {
+		fmt.Println(msg)
+	}
+	return err
+}
+
+func runSupervisor(dockerAPI docker.API) (string, int) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
@@ -223,143 +434,217 @@ func main() {
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error al iniciar pseudo-terminal (PTY): %v\n", err)
-		os.Exit(1)
+		return "", 1
 	}
 	defer ptmx.Close()
 
-	// Mantener tamaño del terminal sincronizado (SIGWINCH)
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGWINCH)
-	go func() {
-		for range sigChan {
-			_ = pty.InheritSize(os.Stdin, ptmx)
-		}
-	}()
-	sigChan <- syscall.SIGWINCH
-
-	// Poner stdin del host en modo RAW
 	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error configurando modo raw en terminal: %v\n", err)
-		os.Exit(1)
+		return "", 1
 	}
 	defer func() { _ = term.Restore(int(os.Stdin.Fd()), oldState) }()
 
 	sup := &Supervisor{
 		ptmx:      ptmx,
-		dockerCli: dockerCli,
+		dockerAPI: dockerAPI,
 		cmd:       cmd,
+		done:      make(chan struct{}),
 	}
 
-	// Mensaje inicial discreto
-	welcomeBanner := "\r\n\x1b[38;5;99m⚓ Dockeretior Supervisor activo\x1b[0m \x1b[90m(Toggle: [Ctrl+\\] o [Cmd+Opt+Espacio] | Salir: 'exit' o Ctrl+Q en TUI)\x1b[0m\r\n"
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGWINCH)
+	defer signal.Stop(sigChan)
+	go func() {
+		for {
+			select {
+			case <-sup.done:
+				return
+			case _, ok := <-sigChan:
+				if !ok {
+					return
+				}
+				_ = pty.InheritSize(os.Stdin, ptmx)
+				if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+					sup.mu.Lock()
+					inMenu := sup.inMenu
+					p := sup.tuiProgram
+					sup.mu.Unlock()
+					if inMenu && p != nil {
+						p.Send(tea.WindowSizeMsg{Width: w, Height: h})
+					}
+				}
+			}
+		}
+	}()
+	sigChan <- syscall.SIGWINCH
+
+	welcomeBanner := "\r\n\x1b[38;5;99m⚓ Dockeretior Supervisor activo\x1b[0m \x1b[90m(Toggle: [Ctrl+\\] / [F12] | Volver: q/Esc | Salir todo: 'exit' o Ctrl+Q)\x1b[0m\r\n"
 	os.Stdout.WriteString(welcomeBanner)
 
-	// Hilo 1: Salida de la Shell -> Consola (solo cuando la TUI no está activa)
 	go func() {
 		buf := make([]byte, 4096)
 		for {
 			n, err := ptmx.Read(buf)
 			if err != nil {
+				sup.requestShutdown("")
 				return
 			}
 			sup.mu.Lock()
-			if !sup.inMenu {
+			inMenu := sup.inMenu
+			sup.mu.Unlock()
+			if !inMenu {
 				_, _ = os.Stdout.Write(buf[:n])
 			}
-			sup.mu.Unlock()
 		}
 	}()
 
-	// Hilo 2: Entrada del Teclado -> Hot-Toggle o Shell
-	inputBuf := make([]byte, 256)
-	for {
-		n, err := os.Stdin.Read(inputBuf)
-		if err != nil {
-			break
-		}
-
-		if isTriggerSequence(inputBuf[:n]) {
-			sup.toggle()
-			continue
-		}
-
-		sup.mu.Lock()
-		if sup.inMenu {
-			if sup.tuiStdinW != nil {
-				_, _ = sup.tuiStdinW.Write(inputBuf[:n])
+	inputCh := make(chan []byte, 32)
+	go func() {
+		defer close(inputCh)
+		buf := make([]byte, 256)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if err != nil {
+				return
 			}
-		} else {
-			_, _ = ptmx.Write(inputBuf[:n])
+			cp := make([]byte, n)
+			copy(cp, buf[:n])
+			select {
+			case inputCh <- cp:
+			case <-sup.done:
+				return
+			}
 		}
-		sup.mu.Unlock()
+	}()
+
+loop:
+	for {
+		select {
+		case <-sup.done:
+			break loop
+		case chunk, ok := <-inputCh:
+			if !ok {
+				break loop
+			}
+			if isTriggerSequence(chunk) {
+				sup.toggle()
+				continue
+			}
+
+			sup.mu.Lock()
+			inMenu := sup.inMenu
+			tuiIn := sup.tuiInput
+			sup.mu.Unlock()
+
+			if inMenu {
+				if tuiIn != nil {
+					_, _ = tuiIn.Write(chunk)
+				}
+			} else {
+				if _, err := ptmx.Write(chunk); err != nil {
+					sup.requestShutdown("")
+					break loop
+				}
+			}
+		}
 	}
 
+	sup.mu.Lock()
+	wasInMenu := sup.inMenu
+	p := sup.tuiProgram
+	tuiIn := sup.tuiInput
+	exitMsg := sup.exitMsg
+	sup.inMenu = false
+	sup.tuiProgram = nil
+	sup.tuiInput = nil
+	sup.mu.Unlock()
+
+	if wasInMenu {
+		if tuiIn != nil {
+			_ = tuiIn.Close()
+		}
+		if p != nil {
+			p.Quit()
+		}
+		os.Stdout.WriteString("\x1b[?1049l")
+	}
+
+	_ = ptmx.Close()
 	_ = cmd.Wait()
+	return exitMsg, 0
 }
 
 func (s *Supervisor) toggle() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if !s.inMenu {
 		s.inMenu = true
 
-		// Detectar dinámicamente la ruta en la que está el usuario en la shell
 		pid := 0
 		if s.cmd != nil && s.cmd.Process != nil {
 			pid = s.cmd.Process.Pid
 		}
 		currentDir := compose.GetProcessCwd(pid)
 
-		// Cambiar al buffer de pantalla alternativo ANSI
 		os.Stdout.WriteString("\x1b[?1049h\x1b[H")
 
-		s.tuiStdinR, s.tuiStdinW = io.Pipe()
-		s.tuiProgram = tea.NewProgram(
-			tui.NewApp(s.dockerCli, currentDir),
-			tea.WithInput(s.tuiStdinR),
+		reader := newChanReader(64)
+		p := tea.NewProgram(
+			tui.NewAppWithMode(s.dockerAPI, currentDir, true),
+			tea.WithInput(reader),
 			tea.WithOutput(os.Stdout),
 		)
+		s.tuiInput = reader
+		s.tuiProgram = p
+		s.mu.Unlock()
 
-		// Enviar dimensiones iniciales del terminal para renderizado perfecto
 		if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
-			go func() {
+			go func(prog *tea.Program, width, height int) {
 				time.Sleep(20 * time.Millisecond)
-				s.tuiProgram.Send(tea.WindowSizeMsg{Width: w, Height: h})
-			}()
+				prog.Send(tea.WindowSizeMsg{Width: width, Height: height})
+			}(p, w, h)
 		}
 
-		go func(p *tea.Program) {
-			finalModel, _ := p.Run()
-			s.mu.Lock()
-			if s.inMenu {
-				s.inMenu = false
-				os.Stdout.WriteString("\x1b[?1049l")
-			}
+		go func(prog *tea.Program, inp *chanReader) {
+			finalModel, _ := prog.Run()
+			_ = inp.Close()
 
-			// Si el usuario seleccionó "Salir completamente" (opción 5 o Ctrl+Q / Q)
+			s.mu.Lock()
+			if s.tuiProgram == prog {
+				if s.inMenu {
+					s.inMenu = false
+					os.Stdout.WriteString("\x1b[?1049l")
+				}
+				s.tuiProgram = nil
+				s.tuiInput = nil
+			}
+			s.mu.Unlock()
+
 			if appModel, ok := finalModel.(tui.AppModel); ok && appModel.ShouldExitSupervisor() {
-				s.mu.Unlock()
 				_ = s.ptmx.Close()
 				if s.cmd != nil && s.cmd.Process != nil {
 					_ = s.cmd.Process.Kill()
 				}
-				os.Stdout.WriteString("\r\n\x1b[32m✔ Dockeretior finalizado con éxito.\x1b[0m\r\n")
-				os.Exit(0)
+				s.requestShutdown("\r\n\x1b[32m✔ Dockeretior finalizado con éxito.\x1b[0m\r\n")
 			}
-			s.mu.Unlock()
-		}(s.tuiProgram)
-	} else {
-		s.inMenu = false
-		if s.tuiProgram != nil {
-			s.tuiProgram.Quit()
-		}
-		if s.tuiStdinW != nil {
-			s.tuiStdinW.Close()
-		}
-		os.Stdout.WriteString("\x1b[?1049l")
+		}(p, reader)
+		return
 	}
+
+	s.inMenu = false
+	p := s.tuiProgram
+	inp := s.tuiInput
+	s.tuiProgram = nil
+	s.tuiInput = nil
+	s.mu.Unlock()
+
+	if inp != nil {
+		_ = inp.Close()
+	}
+	if p != nil {
+		p.Quit()
+	}
+	os.Stdout.WriteString("\x1b[?1049l")
 }
 
 func runDebugKeys() {
@@ -452,10 +737,10 @@ func printDoctorCLIReport(rep *autodoctor.HealthReport) {
 	}
 	if rep.Storage.TotalReclaimableBytes > 0 {
 		fmt.Println("--------------------------------------------------------------------------------")
-		fmt.Printf("💡 ESPACIO RECUPERABLE: %s acumulados en imágenes sin usar y caché de Docker.\n",
-			docker.FormatBytes(uint64(rep.Storage.TotalReclaimableBytes)))
-		fmt.Printf("   Para liberar espacio ejecuta: dockeretior (pulsa 'a' y luego 'c')\n")
-		fmt.Printf("   o por consola: docker system prune -a --volumes\n")
+		fmt.Printf("💡 ESPACIO RECUPERABLE: %s acumulados en imágenes sin usar, volúmenes huérfanos y caché de Docker.\n",
+			docker.FormatBytes(uint64(max(int64(0), rep.Storage.TotalReclaimableBytes))))
+		fmt.Printf("   Para liberar imágenes dangling y caché de forma segura: dockeretior (pulsa 'a' y luego 'c')\n")
+		fmt.Printf("   o por consola: docker image prune && docker builder prune\n")
 	}
 	fmt.Println("================================================================================")
 }

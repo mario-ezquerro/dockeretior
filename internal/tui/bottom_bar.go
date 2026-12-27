@@ -81,7 +81,6 @@ func RenderBottomBar(filterRunningOnly bool, isSelectedRunning bool, isSelectedP
 		btn := keyStyle.Render(item.Key) + labelStyle.Render(item.Label)
 		btnLen := runewidth.StringWidth(stripANSI(btn))
 		if curLen+btnLen+1 > width && curLen > 0 {
-			// Don't overflow width
 			break
 		}
 		renderedItems = append(renderedItems, btn)
@@ -101,6 +100,11 @@ func RenderDeleteConfirmModal(containerName, containerID string, width int) stri
 		shortID = shortID[:12]
 	}
 
+	boxWidth := width
+	if boxWidth < 40 {
+		boxWidth = 40
+	}
+
 	lines := []string{
 		titleStyle.Render("⚠️  CONFIRMAR ELIMINACIÓN DE CONTENEDOR"),
 		fmt.Sprintf("¿Eliminar %s (%s)?", highlightStyle.Render(containerName), shortID),
@@ -110,7 +114,7 @@ func RenderDeleteConfirmModal(containerName, containerID string, width int) stri
 		" [n / Esc]   Cancelar",
 	}
 
-	return DrawASCIIBox("ELIMINAR CONTENEDOR", lines, width, 0, lipgloss.Color("#EF4444"), lipgloss.Color("#EF4444"))
+	return DrawASCIIBox("ELIMINAR CONTENEDOR", lines, boxWidth, 0, lipgloss.Color("#EF4444"), lipgloss.Color("#EF4444"))
 }
 
 // RenderHelpModal generates the F1 overlay modal with keyboard shortcuts and functions.
@@ -118,22 +122,31 @@ func RenderHelpModal(width int) string {
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8"))
 	kStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#A5B4FC"))
 
+	formatRow := func(keys, desc string) string {
+		padded := fmt.Sprintf("%-14s", keys)
+		return fmt.Sprintf(" %s : %s", kStyle.Render(padded), desc)
+	}
+
 	lines := []string{
 		titleStyle.Render("⚓ DOCKERETIOR - ATAJOS DE TECLADO Y FUNCIONES"),
 		"",
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F1 / ? / 1"), "Muestra esta ayuda"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F2 / f / 2"), "Alternar filtro: Solo en ejecución / Todos"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F3 / l / 3"), "Ver logs en tiempo real"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F4 / e / 4"), "Exec: Entrar con shell interactiva (bash/sh)"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F5 / r / 5"), "Reiniciar contenedor seleccionado"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F6 / s / 6"), "Detener (Stop) o Iniciar (Start)"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F7 / p / 7"), "Pausar o Reanudar procesos"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F8 / x / 8"), "Borrar contenedor (confirmar o forzar con f)"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F9 / i / 9"), "Inspeccionar configuración JSON"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("F10 / q / 0"), "Salir de Dockeretior"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("a / A"), "🩺 AutoDoctor: Diagnóstico inteligente y salud"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("c / C"), "Docker Compose / Limpiar espacio en AutoDoctor"),
-		fmt.Sprintf(" %-14s : %s", kStyle.Render("↑ / ↓ o k / j"), "Navegar por la lista de contenedores"),
+		formatRow("F1 / ? / 1", "Muestra esta ayuda"),
+		formatRow("F2 / f / 2", "Alternar filtro: Solo en ejecución / Todos"),
+		formatRow("F3 / l / 3", "Ver logs en vivo (con scroll)"),
+		formatRow("F4 / e / 4", "Exec: Entrar con shell interactiva (bash/sh)"),
+		formatRow("F5 / r / 5", "Reiniciar contenedor seleccionado"),
+		formatRow("F6 / s / 6", "Detener (Stop) o Iniciar (Start)"),
+		formatRow("F7 / p / 7", "Pausar o Reanudar procesos"),
+		formatRow("F8 / x / 8", "Borrar contenedor (confirmar o forzar con f)"),
+		formatRow("F9 / i / 9", "Inspeccionar configuración JSON"),
+		formatRow("F10 / q / Esc", "Salir (en supervisor: volver a la shell)"),
+		formatRow("Ctrl+Q", "Salir completamente del supervisor"),
+		formatRow("a / A", "🩺 AutoDoctor: Diagnóstico inteligente y salud"),
+		formatRow("c / C", "Docker Compose / Limpiar espacio en AutoDoctor"),
+		formatRow("d / D", "Información del Docker Daemon"),
+		formatRow("o / O", "Daemon OpenTelemetry / Prometheus (:8080)"),
+		formatRow("m / M", "Volver al Menú Principal"),
+		formatRow("↑ / ↓ o k / j", "Navegar por la lista de contenedores"),
 		"",
 		DimStyle.Render("Pulsa [Esc] o [F1] para volver al panel."),
 	}

@@ -11,8 +11,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/system"
+	"github.com/mario-ezquerro/dockeretior/internal/alerts"
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
+	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 	"golang.org/x/term"
 )
@@ -20,12 +22,14 @@ import (
 type viewState int
 
 const (
-	viewContainers viewState = iota
+	viewMenu viewState = iota
+	viewContainers
 	viewCompose
 	viewSystemInfo
 	viewLogs
 	viewInspect
 	viewAutoDoctor
+	viewDaemon
 )
 
 type tickMsg time.Time
@@ -34,6 +38,29 @@ type metricsMsg struct {
 	containerID string
 	metrics     *docker.ContainerMetrics
 	err         error
+}
+
+type containersRefreshedMsg struct {
+	containers []types.Container
+	sysInfo    *system.Info
+	err        error
+}
+
+type logsFetchedMsg struct {
+	containerID string
+	logs        string
+	err         error
+}
+
+type inspectFetchedMsg struct {
+	containerID string
+	jsonText    string
+	err         error
+}
+
+type composeCmdFinishedMsg struct {
+	output string
+	err    error
 }
 
 type actionResultMsg struct {
@@ -51,38 +78,84 @@ type auditFinishedMsg struct {
 	err    error
 }
 
+type alertDispatchedMsg struct {
+	sent int
+	err  error
+}
+
 type pruneFinishedMsg struct {
 	freedBytes uint64
 	err        error
 }
 
+type daemonStatusMsg struct {
+	status daemon.Status
+}
+
+type daemonActionMsg struct {
+	action  string
+	message string
+	err     error
+	status  daemon.Status
+}
+
+type daemonPreviewMsg struct {
+	tab  int
+	text string
+	err  error
+}
+
+// AppOptions configures initial view, supervisor mode, and injectable controllers.
+type AppOptions struct {
+	SupervisorMode    bool
+	StartInContainers bool
+	DaemonController  daemon.Controller
+	DisableAutoAlerts bool
+}
+
 // AppModel is the root Bubble Tea model.
 type AppModel struct {
-	cli                *docker.Client
-	state              viewState
-	cursor             int
-	containers         []types.Container
-	filterRunningOnly  bool
-	currentMetrics     *docker.ContainerMetrics
-	healthReport       *autodoctor.HealthReport
-	isAuditing         bool
-	currentDir         string
-	composeEntries     []compose.FileEntry
-	selectedProj       *compose.ComposeProject
-	showTopology       bool
-	activeLogName      string
-	activeLogID        string
-	activeLogText      string
-	inspectingJSON     string
-	composeOutput      string
-	sysInfo            system.Info
-	statusMsg          string
-	confirmDelete      bool
-	showHelp           bool
-	fullExitRequested  bool
-	err                error
-	width              int
-	height             int
+	cli               docker.API
+	daemonCtl         daemon.Controller
+	daemonStatus      daemon.Status
+	daemonBusy        bool
+	daemonTab         int // 0=status/logs, 1=/metrics preview
+	daemonPreview     string
+	daemonScroll      int
+	state             viewState
+	prevState         viewState
+	menuCursor        int
+	tickCount         int
+	supervisorMode    bool
+	cursor            int
+	composeCursor     int
+	doctorScroll      int
+	logScroll         int
+	inspectScroll     int
+	containers        []types.Container
+	filterRunningOnly bool
+	currentMetrics    *docker.ContainerMetrics
+	healthReport      *autodoctor.HealthReport
+	isAuditing        bool
+	isComposeRunning  bool
+	currentDir        string
+	composeEntries    []compose.FileEntry
+	selectedProj      *compose.ComposeProject
+	showTopology      bool
+	activeLogName     string
+	activeLogID       string
+	activeLogText     string
+	inspectingJSON    string
+	composeOutput     string
+	sysInfo           system.Info
+	statusMsg         string
+	confirmDelete     bool
+	showHelp          bool
+	fullExitRequested bool
+	disableAutoAlerts bool
+	err               error
+	width             int
+	height            int
 }
 
 // ShouldExitSupervisor returns true if the user requested a full termination of the supervisor.
@@ -90,8 +163,18 @@ func (m AppModel) ShouldExitSupervisor() bool {
 	return m.fullExitRequested
 }
 
-// NewApp creates a new AppModel. By default, it opens the Containers Dashboard.
-func NewApp(cli *docker.Client, initialDir string) AppModel {
+// NewApp creates a new AppModel opening on the first-level main menu.
+func NewApp(cli docker.API, initialDir string) AppModel {
+	return NewAppWithOptions(cli, initialDir, AppOptions{})
+}
+
+// NewAppWithMode creates a new AppModel configured for either direct or latent PTY supervisor mode.
+func NewAppWithMode(cli docker.API, initialDir string, supervisorMode bool) AppModel {
+	return NewAppWithOptions(cli, initialDir, AppOptions{SupervisorMode: supervisorMode})
+}
+
+// NewAppWithOptions creates an AppModel with explicit options (useful for CLI flags and tests).
+func NewAppWithOptions(cli docker.API, initialDir string, opts AppOptions) AppModel {
 	if initialDir == "" {
 		initialDir, _ = os.Getwd()
 	}
@@ -109,11 +192,26 @@ func NewApp(cli *docker.Client, initialDir string) AppModel {
 		h = 30
 	}
 
+	ctl := opts.DaemonController
+	if ctl == nil {
+		ctl = daemon.NewSystemManager()
+	}
+
+	initialState := viewMenu
+	if opts.StartInContainers {
+		initialState = viewContainers
+	}
+
 	m := AppModel{
 		cli:               cli,
-		state:             viewContainers, // Default view is Containers dashboard!
-		filterRunningOnly: true,           // Default: only running containers
+		daemonCtl:         ctl,
+		state:             initialState,
+		prevState:         viewMenu,
+		supervisorMode:    opts.SupervisorMode,
+		disableAutoAlerts: opts.DisableAutoAlerts,
+		filterRunningOnly: true,
 		cursor:            0,
+		composeCursor:     0,
 		currentDir:        initialDir,
 		composeEntries:    entries,
 		width:             w,
@@ -132,7 +230,6 @@ func NewApp(cli *docker.Client, initialDir string) AppModel {
 	if cli != nil {
 		list, err := cli.ListContainers(context.Background(), false)
 		if err == nil && len(list) == 0 {
-			// Si no hay contenedores activos, carga automáticamente todos los existentes
 			allList, errAll := cli.ListContainers(context.Background(), true)
 			if errAll == nil && len(allList) > 0 {
 				list = allList
@@ -158,7 +255,12 @@ func NewApp(cli *docker.Client, initialDir string) AppModel {
 }
 
 func (m AppModel) Init() tea.Cmd {
-	return tea.Batch(m.tickCmd(), m.fetchSelectedMetricsCmd(), m.runAuditCmd())
+	return tea.Batch(
+		m.tickCmd(),
+		m.fetchSelectedMetricsCmd(),
+		m.runAuditCmd(),
+		m.refreshDaemonStatusCmd(),
+	)
 }
 
 func (m AppModel) tickCmd() tea.Cmd {
@@ -167,13 +269,92 @@ func (m AppModel) tickCmd() tea.Cmd {
 	})
 }
 
+func (m AppModel) refreshDaemonStatusCmd() tea.Cmd {
+	if m.daemonCtl == nil {
+		return nil
+	}
+	ctl := m.daemonCtl
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		return daemonStatusMsg{status: ctl.Status(ctx)}
+	}
+}
+
+func (m AppModel) daemonActionCmd(action string) tea.Cmd {
+	if m.daemonCtl == nil {
+		return nil
+	}
+	ctl := m.daemonCtl
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		var msg string
+		var err error
+		switch action {
+		case "start":
+			msg, err = ctl.Start(ctx)
+		case "stop":
+			msg, err = ctl.Stop(ctx)
+		case "restart":
+			msg, err = ctl.Restart(ctx)
+		case "enable":
+			msg, err = ctl.Enable(ctx)
+		case "disable":
+			msg, err = ctl.Disable(ctx)
+		case "install":
+			msg, err = ctl.Install(ctx)
+		case "uninstall":
+			msg, err = ctl.Uninstall(ctx)
+		}
+		return daemonActionMsg{
+			action:  action,
+			message: msg,
+			err:     err,
+			status:  ctl.Status(ctx),
+		}
+	}
+}
+
+func (m AppModel) daemonPreviewCmd(tab int) tea.Cmd {
+	if m.daemonCtl == nil {
+		return nil
+	}
+	ctl := m.daemonCtl
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if tab == 1 {
+			txt, err := ctl.MetricsPreview(ctx, 120)
+			return daemonPreviewMsg{tab: 1, text: txt, err: err}
+		}
+		txt, err := ctl.Logs(ctx, 60)
+		return daemonPreviewMsg{tab: 0, text: txt, err: err}
+	}
+}
+
 func (m AppModel) runAuditCmd() tea.Cmd {
 	if m.cli == nil {
 		return nil
 	}
+	cli := m.cli
 	return func() tea.Msg {
-		rep, err := autodoctor.RunAudit(context.Background(), m.cli)
+		rep, err := autodoctor.RunAudit(context.Background(), cli)
 		return auditFinishedMsg{report: rep, err: err}
+	}
+}
+
+func (m AppModel) dispatchAlertsCmd(rep *autodoctor.HealthReport) tea.Cmd {
+	if m.disableAutoAlerts || rep == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		cfg := alerts.LoadAlertConfig("")
+		if !cfg.Enabled {
+			return alertDispatchedMsg{}
+		}
+		sent, err := alerts.DispatchReport(context.Background(), cfg, rep, "", 30*time.Minute)
+		return alertDispatchedMsg{sent: sent, err: err}
 	}
 }
 
@@ -181,9 +362,69 @@ func (m AppModel) runPruneCmd() tea.Cmd {
 	if m.cli == nil {
 		return nil
 	}
+	cli := m.cli
 	return func() tea.Msg {
-		freed, err := m.cli.PruneUnused(context.Background())
+		freed, err := cli.PruneUnused(context.Background())
 		return pruneFinishedMsg{freedBytes: freed, err: err}
+	}
+}
+
+func (m AppModel) refreshContainersCmd() tea.Cmd {
+	if m.cli == nil {
+		return nil
+	}
+	cli := m.cli
+	all := !m.filterRunningOnly
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		list, err := cli.ListContainers(ctx, all)
+		var infoPtr *system.Info
+		if err == nil {
+			if info, iErr := cli.ServerInfo(ctx); iErr == nil {
+				infoPtr = &info
+			}
+		}
+		return containersRefreshedMsg{containers: list, sysInfo: infoPtr, err: err}
+	}
+}
+
+func (m AppModel) fetchLogsCmd(containerID string) tea.Cmd {
+	if m.cli == nil || containerID == "" {
+		return nil
+	}
+	cli := m.cli
+	return func() tea.Msg {
+		logs, err := fetchLogs(cli, containerID, "150")
+		return logsFetchedMsg{containerID: containerID, logs: logs, err: err}
+	}
+}
+
+func (m AppModel) inspectContainerCmd(containerID string) tea.Cmd {
+	if m.cli == nil || containerID == "" {
+		return nil
+	}
+	cli := m.cli
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		data, err := cli.InspectContainer(ctx, containerID)
+		if err != nil {
+			return inspectFetchedMsg{containerID: containerID, err: err}
+		}
+		return inspectFetchedMsg{
+			containerID: containerID,
+			jsonText:    formatInspectJSON(data),
+		}
+	}
+}
+
+func (m AppModel) runComposeCmd(filePath string, args ...string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		out, err := compose.ExecuteCommand(ctx, filePath, args...)
+		return composeCmdFinishedMsg{output: out, err: err}
 	}
 }
 
@@ -191,15 +432,31 @@ func (m AppModel) fetchSelectedMetricsCmd() tea.Cmd {
 	if m.cli == nil || len(m.containers) == 0 || m.cursor >= len(m.containers) {
 		return nil
 	}
+	cli := m.cli
 	target := m.containers[m.cursor]
 	return func() tea.Msg {
-		metrics, err := m.cli.FetchContainerMetrics(context.Background(), target)
+		metrics, err := cli.FetchContainerMetrics(context.Background(), target)
 		return metricsMsg{
 			containerID: target.ID,
 			metrics:     metrics,
 			err:         err,
 		}
 	}
+}
+
+func (m *AppModel) openSubView(target viewState) {
+	if m.state == viewMenu || m.state == viewContainers {
+		m.prevState = m.state
+	}
+	m.state = target
+}
+
+func (m *AppModel) backFromSubView() {
+	if m.prevState == viewContainers || m.prevState == viewMenu {
+		m.state = m.prevState
+		return
+	}
+	m.state = viewMenu
 }
 
 func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -209,16 +466,104 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
+	case daemonStatusMsg:
+		m.daemonStatus = msg.status
+		return m, nil
+
+	case daemonActionMsg:
+		m.daemonBusy = false
+		m.daemonStatus = msg.status
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Error daemon (%s): %v", msg.action, msg.err)
+		} else if msg.message != "" {
+			m.statusMsg = "✔ " + msg.message
+		}
+		if m.state == viewDaemon {
+			return m, m.daemonPreviewCmd(m.daemonTab)
+		}
+		return m, nil
+
+	case daemonPreviewMsg:
+		if msg.tab != m.daemonTab {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.daemonPreview = fmt.Sprintf("Error: %v", msg.err)
+		} else {
+			m.daemonPreview = msg.text
+		}
+		return m, nil
+
+	case containersRefreshedMsg:
+		if msg.err != nil {
+			m.err = msg.err
+			m.statusMsg = fmt.Sprintf("Error actualizando contenedores: %v", msg.err)
+			return m, nil
+		}
+		m.err = nil
+		m.containers = msg.containers
+		if msg.sysInfo != nil {
+			m.sysInfo = *msg.sysInfo
+		}
+		if len(m.containers) == 0 {
+			m.cursor = 0
+			m.currentMetrics = nil
+			return m, nil
+		}
+		if m.cursor >= len(m.containers) {
+			m.cursor = len(m.containers) - 1
+		}
+		return m, m.fetchSelectedMetricsCmd()
+
+	case logsFetchedMsg:
+		if msg.containerID != m.activeLogID {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.activeLogText = fmt.Sprintf("Error leyendo logs: %v", msg.err)
+			return m, nil
+		}
+		m.activeLogText = msg.logs
+		return m, nil
+
+	case inspectFetchedMsg:
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Error inspeccionando: %v", msg.err)
+			return m, nil
+		}
+		m.inspectingJSON = msg.jsonText
+		m.inspectScroll = 0
+		m.state = viewInspect
+		return m, nil
+
+	case composeCmdFinishedMsg:
+		m.isComposeRunning = false
+		if msg.err != nil {
+			m.composeOutput = fmt.Sprintf("Error Compose: %v\n%s", msg.err, msg.output)
+		} else {
+			m.composeOutput = msg.output
+		}
+		return m, m.refreshContainersCmd()
+
 	case auditFinishedMsg:
 		m.isAuditing = false
 		if msg.err == nil && msg.report != nil {
 			m.healthReport = msg.report
+			return m, m.dispatchAlertsCmd(msg.report)
+		}
+		return m, nil
+
+	case alertDispatchedMsg:
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Aviso enviando alerta: %v", msg.err)
+		} else if msg.sent > 0 {
+			m.statusMsg = fmt.Sprintf("🚨 %d alerta(s) crítica(s) enviadas.", msg.sent)
 		}
 		return m, nil
 
 	case pruneFinishedMsg:
 		if msg.err != nil {
-			m.statusMsg = fmt.Sprintf("Error liberando espacio: %v", msg.err)
+			m.statusMsg = fmt.Sprintf("Error liberando espacio (%s liberados): %v", docker.FormatBytes(msg.freedBytes), msg.err)
 		} else {
 			m.statusMsg = fmt.Sprintf("✔ Espacio liberado con éxito: %s.", docker.FormatBytes(msg.freedBytes))
 		}
@@ -226,14 +571,17 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.runAuditCmd()
 
 	case tickMsg:
-		var cmd tea.Cmd
-		if m.state == viewContainers && !m.confirmDelete && !m.showHelp {
-			cmd = m.fetchSelectedMetricsCmd()
+		m.tickCount++
+		var cmds []tea.Cmd
+		if m.state == viewContainers && !m.confirmDelete && !m.showHelp && m.err == nil {
+			cmds = append(cmds, m.fetchSelectedMetricsCmd())
 		} else if m.state == viewLogs && m.activeLogID != "" {
-			logs, _ := fetchLogs(m.cli, m.activeLogID, "100")
-			m.activeLogText = logs
+			cmds = append(cmds, m.fetchLogsCmd(m.activeLogID))
+		} else if (m.state == viewMenu || m.state == viewDaemon) && m.tickCount%3 == 0 && !m.daemonBusy {
+			cmds = append(cmds, m.refreshDaemonStatusCmd())
 		}
-		return m, tea.Batch(cmd, m.tickCmd())
+		cmds = append(cmds, m.tickCmd())
+		return m, tea.Batch(cmds...)
 
 	case metricsMsg:
 		if len(m.containers) > 0 && m.cursor < len(m.containers) {
@@ -249,8 +597,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.statusMsg = msg.message
 		}
-		m.refreshContainers()
-		return m, m.fetchSelectedMetricsCmd()
+		return m, m.refreshContainersCmd()
 
 	case execFinishedMsg:
 		if msg.err != nil {
@@ -258,12 +605,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.statusMsg = fmt.Sprintf("✔ Sesión exec en '%s' finalizada.", msg.containerName)
 		}
-		m.refreshContainers()
-		return m, m.fetchSelectedMetricsCmd()
+		return m, m.refreshContainersCmd()
 
 	case tea.KeyMsg:
-		// Universal interrupt
-		if msg.Type == tea.KeyCtrlC {
+		// Universal full exit
+		if msg.Type == tea.KeyCtrlC || msg.Type == tea.KeyCtrlQ || strings.ToLower(msg.String()) == "ctrl+q" {
 			m.fullExitRequested = true
 			return m, tea.Quit
 		}
@@ -275,39 +621,37 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch key {
 			case "y", "enter":
 				m.confirmDelete = false
-				if len(m.containers) > 0 && m.cursor < len(m.containers) {
+				if m.cli != nil && len(m.containers) > 0 && m.cursor < len(m.containers) {
+					cli := m.cli
 					target := m.containers[m.cursor]
 					name := getContainerName(target)
 					return m, func() tea.Msg {
-						err := m.cli.RemoveContainer(context.Background(), target.ID, false)
+						err := cli.RemoveContainer(context.Background(), target.ID, false)
 						if err != nil {
 							return actionResultMsg{
-								message: "",
-								err:     fmt.Errorf("no se pudo borrar '%s' (usa 'f' para forzar): %w", name, err),
+								err: fmt.Errorf("no se pudo borrar '%s' (usa 'f' para forzar): %w", name, err),
 							}
 						}
 						return actionResultMsg{
 							message: fmt.Sprintf("✔ Contenedor '%s' borrado correctamente.", name),
-							err:     nil,
 						}
 					}
 				}
-			case "f": // Forzar borrado (-f)
+			case "f":
 				m.confirmDelete = false
-				if len(m.containers) > 0 && m.cursor < len(m.containers) {
+				if m.cli != nil && len(m.containers) > 0 && m.cursor < len(m.containers) {
+					cli := m.cli
 					target := m.containers[m.cursor]
 					name := getContainerName(target)
 					return m, func() tea.Msg {
-						err := m.cli.RemoveContainer(context.Background(), target.ID, true)
+						err := cli.RemoveContainer(context.Background(), target.ID, true)
 						if err != nil {
 							return actionResultMsg{
-								message: "",
-								err:     fmt.Errorf("fallo al forzar borrado de '%s': %w", name, err),
+								err: fmt.Errorf("fallo al forzar borrado de '%s': %w", name, err),
 							}
 						}
 						return actionResultMsg{
 							message: fmt.Sprintf("✔ Contenedor '%s' forzado y borrado con éxito.", name),
-							err:     nil,
 						}
 					}
 				}
@@ -328,26 +672,90 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// In sub-views (inspect, logs, compose), handle back
+		// --- FIRST-LEVEL MAIN MENU ---
+		if m.state == viewMenu {
+			return m.updateMenu(msg, key)
+		}
+
+		// --- DAEMON CONTROL CONSOLE ---
+		if m.state == viewDaemon {
+			return m.updateDaemon(key)
+		}
+
+		// Error screen limited controls (allow offline Compose, menu, daemon, or retry)
+		if m.err != nil && m.state == viewContainers {
+			switch {
+			case msg.Type == tea.KeyF10 || key == "f10" || key == "q" || key == "0" || key == "esc":
+				m.fullExitRequested = !m.supervisorMode
+				return m, tea.Quit
+			case key == "m":
+				m.state = viewMenu
+				return m, m.refreshDaemonStatusCmd()
+			case key == "o":
+				m.openSubView(viewDaemon)
+				m.daemonScroll = 0
+				return m, tea.Batch(m.refreshDaemonStatusCmd(), m.daemonPreviewCmd(m.daemonTab))
+			case key == "c":
+				m.refreshComposeEntries()
+				m.openSubView(viewCompose)
+				m.composeCursor = 0
+				return m, nil
+			case key == "r" || msg.Type == tea.KeyF5 || key == "f5":
+				return m, m.refreshContainersCmd()
+			}
+			return m, nil
+		}
+
+		// Sub-view: System Info
+		if m.state == viewSystemInfo {
+			if key == "q" || key == "esc" || key == "d" || key == "enter" {
+				m.backFromSubView()
+			}
+			return m, nil
+		}
+
+		// Sub-view: Inspect (scrollable)
 		if m.state == viewInspect {
-			if key == "q" || key == "esc" || key == "enter" {
+			switch key {
+			case "q", "esc", "enter":
 				m.state = viewContainers
-				return m, nil
+			case "up", "k":
+				if m.inspectScroll > 0 {
+					m.inspectScroll--
+				}
+			case "down", "j":
+				m.inspectScroll++
+			case "pgup":
+				m.inspectScroll = max(0, m.inspectScroll-10)
+			case "pgdown":
+				m.inspectScroll += 10
 			}
 			return m, nil
 		}
+
+		// Sub-view: Logs (scrollable)
 		if m.state == viewLogs {
-			if key == "q" || key == "esc" {
+			switch key {
+			case "q", "esc":
 				m.state = viewContainers
 				return m, nil
-			}
-			if key == "r" || key == "f5" {
-				logs, _ := fetchLogs(m.cli, m.activeLogID, "100")
-				m.activeLogText = logs
-				return m, nil
+			case "r", "f5":
+				return m, m.fetchLogsCmd(m.activeLogID)
+			case "up", "k":
+				if m.logScroll > 0 {
+					m.logScroll--
+				}
+			case "down", "j":
+				m.logScroll++
+			case "pgup":
+				m.logScroll = max(0, m.logScroll-10)
+			case "pgdown":
+				m.logScroll += 10
 			}
 			return m, nil
 		}
+
+		// Sub-view: Compose
 		if m.state == viewCompose {
 			if key == "q" || key == "esc" {
 				if m.composeOutput != "" {
@@ -358,19 +766,19 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.showTopology = false
 					return m, nil
 				}
-				m.state = viewContainers
+				m.backFromSubView()
 				return m, nil
 			}
 			if key == "t" || key == "tab" {
 				m.showTopology = !m.showTopology
 				return m, nil
 			}
-			if key == "enter" && len(m.composeEntries) > 0 && m.cursor < len(m.composeEntries) {
-				selected := m.composeEntries[m.cursor]
+			if key == "enter" && len(m.composeEntries) > 0 && m.composeCursor < len(m.composeEntries) {
+				selected := m.composeEntries[m.composeCursor]
 				if selected.IsDir {
 					m.currentDir = selected.Path
 					m.refreshComposeEntries()
-					m.cursor = 0
+					m.composeCursor = 0
 				} else {
 					proj, err := compose.ParseComposeFile(selected.Path)
 					if err == nil {
@@ -383,90 +791,89 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
-			if key == "u" && m.selectedProj != nil {
-				out, err := compose.ExecuteCommand(context.Background(), m.selectedProj.FilePath, "up", "-d")
-				if err != nil {
-					m.composeOutput = fmt.Sprintf("Error Compose up: %v\n%s", err, out)
-				} else {
-					m.composeOutput = out
-				}
+			if key == "u" && m.selectedProj != nil && !m.isComposeRunning {
+				m.isComposeRunning = true
+				m.statusMsg = fmt.Sprintf("⚡ Ejecutando docker compose up -d (%s)...", m.selectedProj.FileName)
+				return m, m.runComposeCmd(m.selectedProj.FilePath, "up", "-d")
+			}
+			if key == "d" && m.selectedProj != nil && !m.isComposeRunning {
+				m.isComposeRunning = true
+				m.statusMsg = fmt.Sprintf("⚡ Ejecutando docker compose down (%s)...", m.selectedProj.FileName)
+				return m, m.runComposeCmd(m.selectedProj.FilePath, "down")
+			}
+			if (key == "up" || key == "k") && m.composeCursor > 0 {
+				m.composeCursor--
 				return m, nil
 			}
-			if key == "d" && m.selectedProj != nil {
-				out, err := compose.ExecuteCommand(context.Background(), m.selectedProj.FilePath, "down")
-				if err != nil {
-					m.composeOutput = fmt.Sprintf("Error Compose down: %v\n%s", err, out)
-				} else {
-					m.composeOutput = out
-				}
-				return m, nil
-			}
-			if (key == "up" || key == "k") && m.cursor > 0 {
-				m.cursor--
-				return m, nil
-			}
-			if (key == "down" || key == "j") && m.cursor < len(m.composeEntries)-1 {
-				m.cursor++
+			if (key == "down" || key == "j") && m.composeCursor < len(m.composeEntries)-1 {
+				m.composeCursor++
 				return m, nil
 			}
 			return m, nil
 		}
 
+		// Sub-view: AutoDoctor
 		if m.state == viewAutoDoctor {
-			if key == "q" || key == "esc" || key == "a" {
-				m.state = viewContainers
+			switch key {
+			case "q", "esc", "a":
+				m.backFromSubView()
 				return m, nil
-			}
-			if key == "r" || key == "f5" {
+			case "r", "f5":
+				if m.cli == nil {
+					m.statusMsg = "⚠️ Docker no conectado."
+					return m, nil
+				}
 				m.isAuditing = true
 				m.statusMsg = "⚡ Analizando salud del servidor..."
 				return m, m.runAuditCmd()
-			}
-			if key == "c" {
-				m.statusMsg = "⚡ Limpiando imágenes sin usar y caché de construcción..."
+			case "c":
+				if m.cli == nil {
+					m.statusMsg = "⚠️ Docker no conectado."
+					return m, nil
+				}
+				m.statusMsg = "⚡ Limpiando imágenes dangling y caché de construcción..."
 				return m, m.runPruneCmd()
+			case "up", "k":
+				if m.doctorScroll > 0 {
+					m.doctorScroll--
+				}
+			case "down", "j":
+				m.doctorScroll++
+			case "pgup":
+				m.doctorScroll = max(0, m.doctorScroll-10)
+			case "pgdown":
+				m.doctorScroll += 10
 			}
 			return m, nil
 		}
 
 		// --- MAIN CONTAINERS DASHBOARD KEY HANDLERS ---
 
-		// [F1] Ayuda
 		if msg.Type == tea.KeyF1 || key == "f1" || key == "?" || key == "1" {
 			m.showHelp = true
 			return m, nil
 		}
-
-		// [F2] Listar / Filtrar (Solo activos vs Todos)
 		if msg.Type == tea.KeyF2 || key == "f2" || key == "f" || key == "2" {
 			m.filterRunningOnly = !m.filterRunningOnly
-			m.refreshContainers()
 			if m.filterRunningOnly {
 				m.statusMsg = "Filtro: Mostrando únicamente contenedores en ejecución."
 			} else {
 				m.statusMsg = "Filtro: Mostrando todos los contenedores (activos y detenidos)."
 			}
-			if m.cursor >= len(m.containers) {
-				m.cursor = max(0, len(m.containers)-1)
-			}
-			return m, m.fetchSelectedMetricsCmd()
+			return m, m.refreshContainersCmd()
 		}
-
-		// [F3] Logs en tiempo real
 		if msg.Type == tea.KeyF3 || key == "f3" || key == "l" || key == "3" {
-			if len(m.containers) > 0 && m.cursor < len(m.containers) {
+			if m.cli != nil && len(m.containers) > 0 && m.cursor < len(m.containers) {
 				c := m.containers[m.cursor]
-				name := getContainerName(c)
-				m.activeLogName = name
+				m.activeLogName = getContainerName(c)
 				m.activeLogID = c.ID
-				logs, _ := fetchLogs(m.cli, c.ID, "100")
-				m.activeLogText = logs
+				m.activeLogText = "Cargando logs..."
+				m.logScroll = 0
 				m.state = viewLogs
+				return m, m.fetchLogsCmd(c.ID)
 			}
 			return m, nil
 		}
-
-		// [F4] Entrar como exec interactivo (bash o sh)
 		if msg.Type == tea.KeyF4 || key == "f4" || key == "e" || key == "4" {
 			if len(m.containers) == 0 || m.cursor >= len(m.containers) {
 				m.statusMsg = "⚠️ Ningún contenedor seleccionado."
@@ -478,30 +885,29 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.statusMsg = fmt.Sprintf("⚠️ El contenedor '%s' está detenido. Inícialo con [F6] primero.", name)
 				return m, nil
 			}
-
-			// Launch interactive shell with fallback: bash -> sh
-			shellCmd := fmt.Sprintf(
-				"if docker exec %s which bash >/dev/null 2>&1; then docker exec -it %s /bin/bash; else docker exec -it %s /bin/sh; fi",
-				target.ID, target.ID, target.ID,
+			if m.supervisorMode {
+				m.statusMsg = fmt.Sprintf("Modo supervisor: pulsa Ctrl+\\ y ejecuta 'docker exec -it %s sh' (o abre dockeretior directo).", name)
+				return m, nil
+			}
+			c := exec.Command("sh", "-c",
+				`if docker exec "$1" which bash >/dev/null 2>&1; then exec docker exec -it "$1" /bin/bash; else exec docker exec -it "$1" /bin/sh; fi`,
+				"_", target.ID,
 			)
-			c := exec.Command("sh", "-c", shellCmd)
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
-
 			return m, tea.ExecProcess(c, func(err error) tea.Msg {
 				return execFinishedMsg{containerName: name, err: err}
 			})
 		}
-
-		// [F5] Reiniciar contenedor
 		if msg.Type == tea.KeyF5 || key == "f5" || key == "r" || key == "5" {
-			if len(m.containers) > 0 && m.cursor < len(m.containers) {
+			if m.cli != nil && len(m.containers) > 0 && m.cursor < len(m.containers) {
+				cli := m.cli
 				target := m.containers[m.cursor]
 				name := getContainerName(target)
 				m.statusMsg = fmt.Sprintf("⚡ Reiniciando '%s'...", name)
 				return m, func() tea.Msg {
-					err := m.cli.RestartContainer(context.Background(), target.ID)
+					err := cli.RestartContainer(context.Background(), target.ID)
 					if err != nil {
 						return actionResultMsg{err: fmt.Errorf("fallo al reiniciar '%s': %w", name, err)}
 					}
@@ -510,111 +916,106 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-
-		// [F6] Stop / Start
-		if msg.Type == tea.KeyF6 || key == "f6" || key == "s" || key == "a" || key == "6" {
-			if len(m.containers) > 0 && m.cursor < len(m.containers) {
+		if msg.Type == tea.KeyF6 || key == "f6" || key == "s" || key == "6" {
+			if m.cli != nil && len(m.containers) > 0 && m.cursor < len(m.containers) {
+				cli := m.cli
 				target := m.containers[m.cursor]
 				name := getContainerName(target)
 				if strings.ToLower(target.State) == "running" {
 					m.statusMsg = fmt.Sprintf("⚡ Deteniendo '%s'...", name)
 					return m, func() tea.Msg {
-						err := m.cli.StopContainer(context.Background(), target.ID)
+						err := cli.StopContainer(context.Background(), target.ID)
 						if err != nil {
 							return actionResultMsg{err: fmt.Errorf("fallo al detener '%s': %w", name, err)}
 						}
 						return actionResultMsg{message: fmt.Sprintf("✔ Contenedor '%s' detenido.", name)}
 					}
-				} else {
-					m.statusMsg = fmt.Sprintf("⚡ Iniciando '%s'...", name)
-					return m, func() tea.Msg {
-						err := m.cli.StartContainer(context.Background(), target.ID)
-						if err != nil {
-							return actionResultMsg{err: fmt.Errorf("fallo al iniciar '%s': %w", name, err)}
-						}
-						return actionResultMsg{message: fmt.Sprintf("✔ Contenedor '%s' iniciado.", name)}
+				}
+				m.statusMsg = fmt.Sprintf("⚡ Iniciando '%s'...", name)
+				return m, func() tea.Msg {
+					err := cli.StartContainer(context.Background(), target.ID)
+					if err != nil {
+						return actionResultMsg{err: fmt.Errorf("fallo al iniciar '%s': %w", name, err)}
 					}
+					return actionResultMsg{message: fmt.Sprintf("✔ Contenedor '%s' iniciado.", name)}
 				}
 			}
 			return m, nil
 		}
-
-		// [F7] Pausar / Reanudar
 		if msg.Type == tea.KeyF7 || key == "f7" || key == "p" || key == "7" {
-			if len(m.containers) > 0 && m.cursor < len(m.containers) {
+			if m.cli != nil && len(m.containers) > 0 && m.cursor < len(m.containers) {
+				cli := m.cli
 				target := m.containers[m.cursor]
 				name := getContainerName(target)
 				if strings.ToLower(target.State) == "paused" {
 					m.statusMsg = fmt.Sprintf("⚡ Reanudando '%s'...", name)
 					return m, func() tea.Msg {
-						err := m.cli.UnpauseContainer(context.Background(), target.ID)
+						err := cli.UnpauseContainer(context.Background(), target.ID)
 						if err != nil {
 							return actionResultMsg{err: fmt.Errorf("fallo al reanudar '%s': %w", name, err)}
 						}
 						return actionResultMsg{message: fmt.Sprintf("✔ Contenedor '%s' reanudado.", name)}
 					}
-				} else {
-					m.statusMsg = fmt.Sprintf("⚡ Pausando '%s'...", name)
-					return m, func() tea.Msg {
-						err := m.cli.PauseContainer(context.Background(), target.ID)
-						if err != nil {
-							return actionResultMsg{err: fmt.Errorf("fallo al pausar '%s': %w", name, err)}
-						}
-						return actionResultMsg{message: fmt.Sprintf("✔ Contenedor '%s' pausado.", name)}
+				}
+				m.statusMsg = fmt.Sprintf("⚡ Pausando '%s'...", name)
+				return m, func() tea.Msg {
+					err := cli.PauseContainer(context.Background(), target.ID)
+					if err != nil {
+						return actionResultMsg{err: fmt.Errorf("fallo al pausar '%s': %w", name, err)}
 					}
+					return actionResultMsg{message: fmt.Sprintf("✔ Contenedor '%s' pausado.", name)}
 				}
 			}
 			return m, nil
 		}
-
-		// [F8] Borrar contenedor (con confirmación)
 		if msg.Type == tea.KeyF8 || key == "f8" || key == "x" || key == "8" {
 			if len(m.containers) > 0 && m.cursor < len(m.containers) {
 				m.confirmDelete = true
 			}
 			return m, nil
 		}
-
-		// [F9] Inspeccionar JSON
 		if msg.Type == tea.KeyF9 || key == "f9" || key == "i" || key == "9" {
-			if len(m.containers) > 0 && m.cursor < len(m.containers) {
+			if m.cli != nil && len(m.containers) > 0 && m.cursor < len(m.containers) {
 				target := m.containers[m.cursor]
-				data, err := m.cli.InspectContainer(context.Background(), target.ID)
-				if err == nil {
-					m.inspectingJSON = formatInspectJSON(data)
-					m.state = viewInspect
-				} else {
-					m.statusMsg = fmt.Sprintf("Error inspeccionando: %v", err)
-				}
+				m.statusMsg = "Cargando inspección JSON..."
+				return m, m.inspectContainerCmd(target.ID)
 			}
 			return m, nil
 		}
-
-		// [F10] Salir
-		if msg.Type == tea.KeyF10 || key == "f10" || key == "q" || key == "0" {
-			m.fullExitRequested = true
+		if msg.Type == tea.KeyF10 || key == "f10" || key == "q" || key == "0" || key == "esc" {
+			m.fullExitRequested = !m.supervisorMode
 			return m, tea.Quit
 		}
-
-		// [a] AutoDoctor
 		if key == "a" {
-			m.state = viewAutoDoctor
-			if m.healthReport == nil && !m.isAuditing {
+			m.openSubView(viewAutoDoctor)
+			m.doctorScroll = 0
+			if m.healthReport == nil && !m.isAuditing && m.cli != nil {
 				m.isAuditing = true
 				return m, m.runAuditCmd()
 			}
 			return m, nil
 		}
-
-		// Docker Compose view
 		if key == "c" {
 			m.refreshComposeEntries()
-			m.state = viewCompose
-			m.cursor = 0
+			m.openSubView(viewCompose)
+			m.composeCursor = 0
 			return m, nil
 		}
+		if key == "d" {
+			m.openSubView(viewSystemInfo)
+			return m, nil
+		}
+		if key == "m" {
+			m.state = viewMenu
+			m.statusMsg = ""
+			return m, m.refreshDaemonStatusCmd()
+		}
+		if key == "o" {
+			m.openSubView(viewDaemon)
+			m.daemonScroll = 0
+			return m, tea.Batch(m.refreshDaemonStatusCmd(), m.daemonPreviewCmd(m.daemonTab))
+		}
 
-		// Navegación con cursores
 		switch key {
 		case "up", "k":
 			if m.cursor > 0 {
@@ -634,12 +1035,154 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *AppModel) refreshContainers() {
-	if m.cli != nil {
-		list, err := m.cli.ListContainers(context.Background(), !m.filterRunningOnly)
-		m.containers = list
-		m.err = err
+func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "q", "esc", "f10", "0":
+		m.fullExitRequested = !m.supervisorMode
+		return m, tea.Quit
+	case "up", "k":
+		if m.menuCursor > 0 {
+			m.menuCursor--
+		}
+		return m, nil
+	case "down", "j":
+		if m.menuCursor < len(mainMenuItems)-1 {
+			m.menuCursor++
+		}
+		return m, nil
+	case "enter":
+		return m.activateMenuItem(m.menuCursor)
+	case "1":
+		return m.activateMenuItem(0)
+	case "2", "o":
+		return m.activateMenuItem(1)
+	case "3", "a":
+		return m.activateMenuItem(2)
+	case "4", "c":
+		return m.activateMenuItem(3)
+	case "5", "d":
+		return m.activateMenuItem(4)
+	case "6":
+		return m.activateMenuItem(5)
+	case "s":
+		action := "start"
+		if m.daemonStatus.Active {
+			action = "stop"
+		}
+		m.daemonBusy = true
+		m.statusMsg = fmt.Sprintf("⚡ Ejecutando %s en daemon OpenTelemetry...", action)
+		return m, m.daemonActionCmd(action)
+	case "r":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Reiniciando daemon OpenTelemetry..."
+		return m, m.daemonActionCmd("restart")
+	case "e":
+		action := "enable"
+		if m.daemonStatus.Enabled {
+			action = "disable"
+		}
+		m.daemonBusy = true
+		m.statusMsg = fmt.Sprintf("⚡ Ejecutando %s en daemon OpenTelemetry...", action)
+		return m, m.daemonActionCmd(action)
+	case "i":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Instalando unidad systemd..."
+		return m, m.daemonActionCmd("install")
+	case "f":
+		return m, m.refreshDaemonStatusCmd()
 	}
+	if msg.Type == tea.KeyF1 || key == "?" {
+		m.showHelp = true
+	}
+	return m, nil
+}
+
+func (m AppModel) activateMenuItem(idx int) (tea.Model, tea.Cmd) {
+	m.statusMsg = ""
+	switch idx {
+	case 0: // Contenedores
+		m.state = viewContainers
+		return m, m.fetchSelectedMetricsCmd()
+	case 1: // Daemon OpenTelemetry
+		m.openSubView(viewDaemon)
+		m.daemonScroll = 0
+		return m, tea.Batch(m.refreshDaemonStatusCmd(), m.daemonPreviewCmd(m.daemonTab))
+	case 2: // AutoDoctor
+		m.openSubView(viewAutoDoctor)
+		m.doctorScroll = 0
+		if m.healthReport == nil && !m.isAuditing && m.cli != nil {
+			m.isAuditing = true
+			return m, m.runAuditCmd()
+		}
+		return m, nil
+	case 3: // Docker Compose
+		m.refreshComposeEntries()
+		m.openSubView(viewCompose)
+		m.composeCursor = 0
+		return m, nil
+	case 4: // System Info
+		m.openSubView(viewSystemInfo)
+		return m, nil
+	case 5: // Salir
+		m.fullExitRequested = !m.supervisorMode
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m AppModel) updateDaemon(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "q", "esc":
+		m.backFromSubView()
+		return m, nil
+	case "s":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Iniciando daemon OpenTelemetry..."
+		return m, m.daemonActionCmd("start")
+	case "x":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Deteniendo daemon OpenTelemetry..."
+		return m, m.daemonActionCmd("stop")
+	case "r":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Reiniciando daemon OpenTelemetry..."
+		return m, m.daemonActionCmd("restart")
+	case "e":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Habilitando arranque automático..."
+		return m, m.daemonActionCmd("enable")
+	case "d":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Deshabilitando arranque automático..."
+		return m, m.daemonActionCmd("disable")
+	case "i":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Instalando unidad systemd..."
+		return m, m.daemonActionCmd("install")
+	case "u":
+		m.daemonBusy = true
+		m.statusMsg = "⚡ Desinstalando unidad systemd..."
+		return m, m.daemonActionCmd("uninstall")
+	case "f", "f5":
+		m.statusMsg = "Actualizando estado del daemon..."
+		return m, tea.Batch(m.refreshDaemonStatusCmd(), m.daemonPreviewCmd(m.daemonTab))
+	case "l", "tab":
+		m.daemonTab = 1 - m.daemonTab
+		m.daemonScroll = 0
+		m.daemonPreview = "Cargando..."
+		return m, m.daemonPreviewCmd(m.daemonTab)
+	case "up", "k":
+		if m.daemonScroll > 0 {
+			m.daemonScroll--
+		}
+	case "down", "j":
+		m.daemonScroll++
+	case "pgup":
+		m.daemonScroll = max(0, m.daemonScroll-10)
+	case "pgdown":
+		m.daemonScroll += 10
+	}
+	return m, nil
 }
 
 func (m *AppModel) refreshComposeEntries() {
@@ -650,12 +1193,53 @@ func (m *AppModel) refreshComposeEntries() {
 }
 
 func (m AppModel) View() string {
-	if m.err != nil {
-		return HeaderTitleStyle.Render(" DOCKERETIOR ") + "\n\n" +
-			fmt.Sprintf("⚠️  Error conectando con Docker Daemon: %v\n\nPresiona [F10] o [q] para salir.", m.err)
+	if m.err != nil && m.state == viewContainers {
+		w := max(50, m.width)
+		h := max(15, m.height)
+		lines := []string{
+			padOrTruncate(HeaderTitleStyle.Render(" DOCKERETIOR "), w),
+			strings.Repeat(" ", w),
+			padOrTruncate(fmt.Sprintf("⚠️  Error conectando con Docker Daemon: %v", m.err), w),
+			strings.Repeat(" ", w),
+			padOrTruncate(DimStyle.Render("[m: Menú Principal] [o: Daemon OTel] [r: Reintentar] [c: Compose offline] [F10 / q / Esc: Salir]"), w),
+		}
+		for len(lines) < h {
+			lines = append(lines, strings.Repeat(" ", w))
+		}
+		return strings.Join(lines[:h], "\n")
 	}
 
 	switch m.state {
+	case viewMenu:
+		if m.showHelp {
+			w := max(50, m.width)
+			h := max(15, m.height)
+			hdr := padOrTruncate(HeaderTitleStyle.Render(" ⚓ DOCKERETIOR "), w)
+			ftr := padOrTruncate(DimStyle.Render("[Esc / F1: Volver al menú]"), w)
+			return fitModalFrame(hdr, RenderHelpModal(w), ftr, w, h)
+		}
+		return renderMainMenuView(
+			m.menuCursor,
+			m.daemonStatus,
+			m.daemonBusy,
+			m.healthReport,
+			len(m.containers),
+			m.err,
+			m.statusMsg,
+			m.width,
+			m.height,
+		)
+	case viewDaemon:
+		return renderDaemonView(
+			m.daemonStatus,
+			m.daemonBusy,
+			m.daemonTab,
+			m.daemonPreview,
+			m.daemonScroll,
+			m.statusMsg,
+			m.width,
+			m.height,
+		)
 	case viewContainers:
 		return renderContainersDashboard(
 			m.containers,
@@ -670,38 +1254,43 @@ func (m AppModel) View() string {
 			m.height,
 		)
 	case viewInspect:
-		return renderInspectView(m.inspectingJSON, m.width, m.height)
+		return renderInspectView(m.inspectingJSON, m.inspectScroll, m.width, m.height)
 	case viewLogs:
-		return renderLogsView(m.activeLogName, m.activeLogText)
+		return renderLogsView(m.activeLogName, m.activeLogText, m.logScroll, m.width, m.height)
 	case viewCompose:
-		return renderComposeView(m.currentDir, m.composeEntries, m.selectedProj, m.cursor, m.showTopology, m.statusMsg, m.composeOutput, m.width, m.height)
+		return renderComposeView(m.currentDir, m.composeEntries, m.selectedProj, m.composeCursor, m.showTopology, m.statusMsg, m.composeOutput, m.width, m.height)
 	case viewSystemInfo:
-		return renderSystemInfoView(m.sysInfo)
+		return renderSystemInfoView(m.sysInfo, m.width, m.height)
 	case viewAutoDoctor:
-		return renderAutoDoctorView(m.healthReport, m.isAuditing, m.statusMsg, m.width, m.height)
+		return renderAutoDoctorView(m.healthReport, m.isAuditing, m.statusMsg, m.doctorScroll, m.width, m.height)
 	}
 
 	return ""
 }
 
-func renderSystemInfoView(info system.Info) string {
-	var s string
-	s += SelectedRowStyle.Render("─── INFORMACIÓN DEL DOCKER DAEMON ───") + "\n\n"
-	s += fmt.Sprintf(" • %-25s: %s\n", "Docker Server Version", info.ServerVersion)
-	s += fmt.Sprintf(" • %-25s: %s\n", "Sistema Operativo", info.OperatingSystem)
-	s += fmt.Sprintf(" • %-25s: %s (%s)\n", "Kernel & Arquitectura", info.KernelVersion, info.Architecture)
-	s += fmt.Sprintf(" • %-25s: %d (En ejecución: %d, Pausados: %d, Detenidos: %d)\n",
-		"Contenedores Totales", info.Containers, info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)
-	s += fmt.Sprintf(" • %-25s: %d\n", "Imágenes Locales", info.Images)
-	s += fmt.Sprintf(" • %-25s: %s\n", "Storage Driver", info.Driver)
-	s += fmt.Sprintf(" • %-25s: %d CPUs | %.2f GB RAM\n", "Recursos Host", info.NCPU, float64(info.MemTotal)/(1024*1024*1024))
-	s += "\n" + HelpBarStyle.Render("[q / Esc: Volver a la lista de contenedores]")
-	return s
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
+func renderSystemInfoView(info system.Info, width int, height int) string {
+	if width < 50 {
+		width = 80
 	}
-	return b
+	if height < 15 {
+		height = 24
+	}
+	lines := []string{
+		padOrTruncate(SelectedRowStyle.Render("─── INFORMACIÓN DEL DOCKER DAEMON ───"), width),
+		strings.Repeat(" ", width),
+		padOrTruncate(fmt.Sprintf(" • %-25s: %s", "Docker Server Version", info.ServerVersion), width),
+		padOrTruncate(fmt.Sprintf(" • %-25s: %s", "Sistema Operativo", info.OperatingSystem), width),
+		padOrTruncate(fmt.Sprintf(" • %-25s: %s (%s)", "Kernel & Arquitectura", info.KernelVersion, info.Architecture), width),
+		padOrTruncate(fmt.Sprintf(" • %-25s: %d (En ejecución: %d, Pausados: %d, Detenidos: %d)",
+			"Contenedores Totales", info.Containers, info.ContainersRunning, info.ContainersPaused, info.ContainersStopped), width),
+		padOrTruncate(fmt.Sprintf(" • %-25s: %d", "Imágenes Locales", info.Images), width),
+		padOrTruncate(fmt.Sprintf(" • %-25s: %s", "Storage Driver", info.Driver), width),
+		padOrTruncate(fmt.Sprintf(" • %-25s: %d CPUs | %.2f GB RAM", "Recursos Host", info.NCPU, float64(info.MemTotal)/(1024*1024*1024)), width),
+		strings.Repeat(" ", width),
+		padOrTruncate(DimStyle.Render("[q / Esc / d: Volver]"), width),
+	}
+	for len(lines) < height {
+		lines = append(lines, strings.Repeat(" ", width))
+	}
+	return strings.Join(lines[:height], "\n")
 }

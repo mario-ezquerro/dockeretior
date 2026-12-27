@@ -7,18 +7,56 @@ import (
 	"strings"
 	"time"
 
+	"github.com/docker/docker/api/types"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 	"github.com/mario-ezquerro/dockeretior/internal/history"
 )
 
-// RunAudit performs a full system, container, storage, and security health check.
-func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
+// AuditOptions configures optional behaviors of an AutoDoctor audit.
+type AuditOptions struct {
+	HistoryPath    string
+	DisableHistory bool
+}
+
+// ComputeHealthScore computes the global health score (0-100), label, and badge from a list of issues.
+func ComputeHealthScore(issues []Issue) (score int, label string, badge string) {
+	score = 100
+	for _, iss := range issues {
+		switch iss.Severity {
+		case SeverityCritical:
+			score -= 15
+		case SeverityWarning:
+			score -= 5
+		case SeverityInfo:
+			score -= 2
+		}
+	}
+	if score < 0 {
+		score = 0
+	}
+
+	if score >= 85 {
+		return score, "Excelente", "🟢"
+	} else if score >= 65 {
+		return score, "Precaución", "🟡"
+	}
+	return score, "Crítico", "🔴"
+}
+
+// RunAudit performs a full system, container, storage, and security health check using default history storage.
+func RunAudit(ctx context.Context, cli docker.API) (*HealthReport, error) {
+	return RunAuditWithOptions(ctx, cli, AuditOptions{})
+}
+
+// RunAuditWithOptions performs a full health check with configurable history persistence.
+func RunAuditWithOptions(ctx context.Context, cli docker.API, opts AuditOptions) (*HealthReport, error) {
 	if cli == nil {
 		return nil, fmt.Errorf("docker client not available")
 	}
 
+	now := time.Now()
 	report := &HealthReport{
-		GeneratedAt: time.Now(),
+		GeneratedAt: now,
 	}
 
 	var issues []Issue
@@ -39,7 +77,7 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 			Description:    "No se puede comunicar con el motor Docker local.",
 			RootCause:      err.Error(),
 			Recommendation: "Verifica que el servicio Docker está iniciado (systemctl status docker).",
-			Timestamp:      time.Now(),
+			Timestamp:      now,
 		})
 	} else {
 		engineSummary = fmt.Sprintf("Docker v%s (%s), %d CPUs, %.1f GB RAM.",
@@ -47,12 +85,14 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 			serverInfo.NCPU, float64(serverInfo.MemTotal)/(1024*1024*1024))
 	}
 
-	// 2. Containers Inspection and Deep Diagnostics
+	// 2. Containers Inspection and Deep Diagnostics (single inspect per container)
 	containers, _ := cli.ListContainers(ctx, true)
 	report.ContainersTotal = len(containers)
 
 	var runningCount, stoppedCount int
-	var restartLoopCount, oomCount, securityCount int
+	var restartLoopCount, oomCount, execErrCount, unhealthyCount, securityCount int
+	var hasCriticalSecurity bool
+	inspectByID := make(map[string]types.ContainerJSON, len(containers))
 
 	for _, c := range containers {
 		isRun := strings.ToLower(c.State) == "running"
@@ -67,21 +107,23 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
 
-		// Inspect container in detail
 		inspect, err := cli.InspectContainer(ctx, c.ID)
 		if err != nil {
 			continue
 		}
+		inspectByID[c.ID] = inspect
 
-		// Check 1: Exit Code 137 / OOM Killer
-		if inspect.State != nil && (inspect.State.ExitCode == 137 || inspect.State.OOMKilled) {
+		shortID := c.ID[:min(12, len(c.ID))]
+
+		// Check 1: OOM Killer vs SIGKILL (Exit Code 137)
+		if inspect.State != nil && inspect.State.OOMKilled {
 			oomCount++
 			memLimitStr := "Sin límite específico"
 			if inspect.HostConfig != nil && inspect.HostConfig.Memory > 0 {
 				memLimitStr = docker.FormatBytes(uint64(inspect.HostConfig.Memory))
 			}
 			issues = append(issues, Issue{
-				ID:             fmt.Sprintf("oom_%s", c.ID[:min(12, len(c.ID))]),
+				ID:             fmt.Sprintf("oom_%s", shortID),
 				Category:       CategoryContainer,
 				Severity:       SeverityCritical,
 				Title:          fmt.Sprintf("Contenedor '%s' terminado por OOM Killer (Exit 137)", name),
@@ -89,11 +131,23 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 				Description:    fmt.Sprintf("El proceso principal en '%s' fue eliminado por falta de memoria.", name),
 				RootCause:      fmt.Sprintf("Presión excesiva de memoria física. El contenedor alcanzó el límite cgroup fijado (%s).", memLimitStr),
 				Recommendation: "Incrementa el parámetro 'memory' en compose.yml o investiga fugas de memoria en la aplicación.",
-				Timestamp:      time.Now(),
+				Timestamp:      now,
+			})
+		} else if inspect.State != nil && !inspect.State.Running && inspect.State.ExitCode == 137 {
+			issues = append(issues, Issue{
+				ID:             fmt.Sprintf("sigkill_%s", shortID),
+				Category:       CategoryContainer,
+				Severity:       SeverityWarning,
+				Title:          fmt.Sprintf("Contenedor '%s' detenido abruptamente con SIGKILL (Exit 137)", name),
+				Target:         name,
+				Description:    fmt.Sprintf("El proceso en '%s' recibió SIGKILL sin flag OOMKilled activo.", name),
+				RootCause:      "Suele deberse a un 'docker kill' manual o a que 'docker stop' superó el tiempo de espera antes de terminar.",
+				Recommendation: "Revisa si la aplicación captura SIGTERM correctamente para realizar un apagado ordenado.",
+				Timestamp:      now,
 			})
 		}
 
-		// Check 2: Restart Loop (reiniciándose continuamente)
+		// Check 2: Restart Loop
 		if inspect.RestartCount > 3 || (inspect.State != nil && inspect.State.Restarting) {
 			restartLoopCount++
 			lastErr := ""
@@ -104,7 +158,7 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 				}
 			}
 			issues = append(issues, Issue{
-				ID:             fmt.Sprintf("restart_loop_%s", c.ID[:min(12, len(c.ID))]),
+				ID:             fmt.Sprintf("restart_loop_%s", shortID),
 				Category:       CategoryContainer,
 				Severity:       SeverityCritical,
 				Title:          fmt.Sprintf("Bucle continuo de reinicios en '%s' (%d caídas)", name, inspect.RestartCount),
@@ -112,14 +166,15 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 				Description:    fmt.Sprintf("El servicio '%s' se está reiniciando constantemente.", name),
 				RootCause:      fmt.Sprintf("El contenedor muere a los pocos segundos de arrancar. Causa reportada: %s.", lastErr),
 				Recommendation: "Revisa los registros recientes del contenedor (pulsa F3) para depurar la excepción o configuración errónea.",
-				Timestamp:      time.Now(),
+				Timestamp:      now,
 			})
 		}
 
 		// Check 3: Entrypoint / Binary Not Found (Exit 126 / 127)
 		if inspect.State != nil && (inspect.State.ExitCode == 126 || inspect.State.ExitCode == 127) {
+			execErrCount++
 			issues = append(issues, Issue{
-				ID:             fmt.Sprintf("exec_err_%s", c.ID[:min(12, len(c.ID))]),
+				ID:             fmt.Sprintf("exec_err_%s", shortID),
 				Category:       CategoryContainer,
 				Severity:       SeverityCritical,
 				Title:          fmt.Sprintf("Ejecutable o script no encontrado en '%s' (Exit %d)", name, inspect.State.ExitCode),
@@ -127,14 +182,15 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 				Description:    "El contenedor no pudo iniciar porque el comando CMD o ENTRYPOINT falló.",
 				RootCause:      "El archivo binario o script especificado no existe dentro de la imagen o no tiene permisos de ejecución ('chmod +x').",
 				Recommendation: "Verifica la ruta en el Dockerfile o docker-compose.yml y asegúrate de que el intérprete (/bin/sh o /bin/bash) existe en la imagen base.",
-				Timestamp:      time.Now(),
+				Timestamp:      now,
 			})
 		}
 
 		// Check 4: Unhealthy Healthcheck
 		if inspect.State != nil && inspect.State.Health != nil && inspect.State.Health.Status == "unhealthy" {
+			unhealthyCount++
 			issues = append(issues, Issue{
-				ID:             fmt.Sprintf("unhealthy_%s", c.ID[:min(12, len(c.ID))]),
+				ID:             fmt.Sprintf("unhealthy_%s", shortID),
 				Category:       CategoryContainer,
 				Severity:       SeverityWarning,
 				Title:          fmt.Sprintf("Healthcheck en fallo continuo en '%s'", name),
@@ -142,15 +198,16 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 				Description:    "El contenedor está en ejecución pero su comprobación de salud está fallando.",
 				RootCause:      fmt.Sprintf("El comando de comprobación configurado devolvió fallo (%d fallos consecutivos).", inspect.State.Health.FailingStreak),
 				Recommendation: "Comprueba el endpoint interno o script de healthcheck definido en el contenedor.",
-				Timestamp:      time.Now(),
+				Timestamp:      now,
 			})
 		}
 
 		// Check 5: Security - Privileged Container
 		if inspect.HostConfig != nil && inspect.HostConfig.Privileged {
 			securityCount++
+			hasCriticalSecurity = true
 			issues = append(issues, Issue{
-				ID:             fmt.Sprintf("sec_priv_%s", c.ID[:min(12, len(c.ID))]),
+				ID:             fmt.Sprintf("sec_priv_%s", shortID),
 				Category:       CategorySecurity,
 				Severity:       SeverityCritical,
 				Title:          fmt.Sprintf("Contenedor '%s' en modo privilegiado (--privileged)", name),
@@ -158,7 +215,7 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 				Description:    "El contenedor tiene acceso irrestricto a los dispositivos y kernel del host.",
 				RootCause:      "Modo privilegiado habilitado, eliminando el aislamiento de seguridad estándar de Docker.",
 				Recommendation: "Retira 'privileged: true' y asigna solo las capacidades Linux requeridas ('cap_add').",
-				Timestamp:      time.Now(),
+				Timestamp:      now,
 			})
 		}
 
@@ -167,7 +224,7 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 			if strings.Contains(m.Source, "docker.sock") || strings.Contains(m.Destination, "docker.sock") {
 				securityCount++
 				issues = append(issues, Issue{
-					ID:             fmt.Sprintf("sec_sock_%s", c.ID[:min(12, len(c.ID))]),
+					ID:             fmt.Sprintf("sec_sock_%s", shortID),
 					Category:       CategorySecurity,
 					Severity:       SeverityWarning,
 					Title:          fmt.Sprintf("Socket Docker montado en '%s'", name),
@@ -175,45 +232,51 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 					Description:    "El contenedor tiene acceso al socket de control /var/run/docker.sock del host.",
 					RootCause:      "Montaje de volumen del socket del motor Docker, permitiendo control sobre otros contenedores.",
 					Recommendation: "Si el contenedor no requiere administrar Docker, elimina el montaje de docker.sock.",
-					Timestamp:      time.Now(),
+					Timestamp:      now,
 				})
 				break
 			}
 		}
 
-		// Check 7: Security - Sensitive Database Ports Exposed on 0.0.0.0
+		// Check 7: Security - Sensitive Database Ports Exposed on 0.0.0.0 or :: (deduplicated)
 		sensitivePorts := map[int]string{
 			5432:  "PostgreSQL",
 			3306:  "MySQL/MariaDB",
 			6379:  "Redis",
 			27017: "MongoDB",
 		}
+		seenExposedPorts := make(map[string]struct{})
 		for _, p := range c.Ports {
 			if dbName, ok := sensitivePorts[int(p.PrivatePort)]; ok {
 				if p.PublicPort > 0 && (p.IP == "0.0.0.0" || p.IP == "::") {
+					portKey := fmt.Sprintf("%d:%d", p.PublicPort, p.PrivatePort)
+					if _, already := seenExposedPorts[portKey]; already {
+						continue
+					}
+					seenExposedPorts[portKey] = struct{}{}
 					securityCount++
 					issues = append(issues, Issue{
-						ID:             fmt.Sprintf("sec_port_%s_%d", c.ID[:min(12, len(c.ID))], p.PublicPort),
+						ID:             fmt.Sprintf("sec_port_%s_%d", shortID, p.PublicPort),
 						Category:       CategorySecurity,
 						Severity:       SeverityWarning,
 						Title:          fmt.Sprintf("Puerto de %s expuesto en 0.0.0.0 (%d:%d) en '%s'", dbName, p.PublicPort, p.PrivatePort, name),
 						Target:         name,
 						Description:    fmt.Sprintf("El puerto de %s es accesible públicamente desde cualquier IP.", dbName),
-						RootCause:      "Mapeo de puertos sin restricción de interfaz local (0.0.0.0 permite conexiones directas externas).",
+						RootCause:      "Mapeo de puertos sin restricción de interfaz local (0.0.0.0 / :: permite conexiones externas).",
 						Recommendation: fmt.Sprintf("Mapea a '127.0.0.1:%d:%d' o utiliza la red interna Docker para comunicar servicios.", p.PublicPort, p.PrivatePort),
-						Timestamp:      time.Now(),
+						Timestamp:      now,
 					})
 				}
 			}
 		}
 
-		// Check 8: Long-Stopped Container (Contenedores abandonados)
+		// Check 8: Long-Stopped Container (abandoned > 14 days)
 		if strings.ToLower(c.State) == "exited" && inspect.State != nil {
 			finishedAt := inspect.State.FinishedAt
 			if parsedTime, err := time.Parse(time.RFC3339Nano, finishedAt); err == nil {
-				if time.Since(parsedTime) > 14*24*time.Hour {
+				if now.Sub(parsedTime) > 14*24*time.Hour {
 					issues = append(issues, Issue{
-						ID:             fmt.Sprintf("old_stopped_%s", c.ID[:min(12, len(c.ID))]),
+						ID:             fmt.Sprintf("old_stopped_%s", shortID),
 						Category:       CategoryContainer,
 						Severity:       SeverityInfo,
 						Title:          fmt.Sprintf("Contenedor '%s' inactivo desde hace más de 14 días", name),
@@ -221,7 +284,7 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 						Description:    fmt.Sprintf("Detenido el %s.", parsedTime.Format("02/01/2006")),
 						RootCause:      "Contenedor fuera de servicio conservado en disco.",
 						Recommendation: "Si ya no se utiliza, elimínalo con F8 para liberar espacio y recursos.",
-						Timestamp:      time.Now(),
+						Timestamp:      now,
 					})
 				}
 			}
@@ -231,26 +294,45 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 	report.ContainersRunning = runningCount
 	report.ContainersStopped = stoppedCount
 
-	// 3. Storage and Disk Footprint Analysis
+	// 3. Storage and Disk Footprint Analysis (avoid double-counting shared image layers)
 	du, err := cli.DiskUsage(ctx)
 	if err == nil {
-		var imgTotal, imgReclaim int64
-		var danglingImgs int
+		var imgUniqueTotal, imgReclaim int64
+		var danglingImgs, unusedImgs int
 		for _, img := range du.Images {
-			imgTotal += img.Size
-			if img.Containers == 0 {
-				imgReclaim += img.Size
+			if img == nil {
+				continue
+			}
+			shared := max(int64(0), img.SharedSize)
+			unique := max(int64(0), img.Size-shared)
+			imgUniqueTotal += unique
+
+			isDangling := len(img.RepoTags) == 0 || isAllNoneTags(img.RepoTags)
+			if isDangling {
 				danglingImgs++
 			}
+			if img.Containers == 0 {
+				unusedImgs++
+				imgReclaim += unique
+			}
+		}
+
+		imgTotal := du.LayersSize
+		if imgTotal <= 0 {
+			imgTotal = imgUniqueTotal
+		}
+		if imgReclaim > imgTotal {
+			imgReclaim = imgTotal
 		}
 
 		var volTotal, volReclaim int64
 		var orphanedVols int
 		for _, vol := range du.Volumes {
-			if vol.UsageData != nil {
-				volTotal += vol.UsageData.Size
+			if vol != nil && vol.UsageData != nil {
+				sz := max(int64(0), vol.UsageData.Size)
+				volTotal += sz
 				if vol.UsageData.RefCount == 0 {
-					volReclaim += vol.UsageData.Size
+					volReclaim += sz
 					orphanedVols++
 				}
 			}
@@ -258,9 +340,13 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 
 		var bcTotal, bcReclaim int64
 		for _, bc := range du.BuildCache {
-			bcTotal += bc.Size
+			if bc == nil {
+				continue
+			}
+			sz := max(int64(0), bc.Size)
+			bcTotal += sz
 			if !bc.InUse {
-				bcReclaim += bc.Size
+				bcReclaim += sz
 			}
 		}
 
@@ -288,44 +374,51 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 			if totalReclaim > 20*1024*1024*1024 {
 				sev = SeverityCritical
 			}
+			reclaimBytes := uint64(max(int64(0), totalReclaim))
 			issues = append(issues, Issue{
 				ID:                 "storage_reclaimable_high",
 				Category:           CategoryStorage,
 				Severity:           sev,
-				Title:              fmt.Sprintf("Espacio recuperable significativo en Docker (%s)", docker.FormatBytes(uint64(totalReclaim))),
+				Title:              fmt.Sprintf("Espacio recuperable significativo en Docker (%s)", docker.FormatBytes(reclaimBytes)),
 				Target:             "Docker Storage",
-				Description:        fmt.Sprintf("Docker está reteniendo %s en recursos sin uso.", docker.FormatBytes(uint64(totalReclaim))),
-				RootCause:          fmt.Sprintf("Acumulación de %d imágenes sin contenedor, %d volúmenes huérfanos y caché de construcción.", danglingImgs, orphanedVols),
-				Recommendation:     "Ejecuta una limpieza asistida con la tecla 'c' en AutoDoctor para recuperar espacio inmediatamente.",
-				RemediationCommand: "docker system prune -a --volumes",
-				Timestamp:          time.Now(),
+				Description:        fmt.Sprintf("Docker está reteniendo %s en recursos sin uso.", docker.FormatBytes(reclaimBytes)),
+				RootCause:          fmt.Sprintf("Acumulación de %d imágenes sin contenedor (%d dangling), %d volúmenes huérfanos y caché de construcción.", unusedImgs, danglingImgs, orphanedVols),
+				Recommendation:     "Pulsa 'c' en AutoDoctor para limpiar imágenes dangling y caché de construcción (de forma segura, sin borrar volúmenes). Para imágenes etiquetadas sin uso revisa 'docker system prune -a'.",
+				RemediationCommand: "docker image prune && docker builder prune",
+				Timestamp:          now,
 			})
 		}
 	}
 
 	// 4. Subsystems Status Generation
 	storageSev := SeverityOK
-	storageSummary := fmt.Sprintf("Espacio Docker optimizado (%s en uso).", docker.FormatBytes(uint64(report.Storage.TotalDockerBytes)))
+	storageSummary := fmt.Sprintf("Espacio Docker optimizado (%s en uso).", docker.FormatBytes(uint64(max(int64(0), report.Storage.TotalDockerBytes))))
 	if report.Storage.TotalReclaimableBytes > 20*1024*1024*1024 {
 		storageSev = SeverityCritical
-		storageSummary = fmt.Sprintf("%s recuperables en caché e imágenes sin uso.", docker.FormatBytes(uint64(report.Storage.TotalReclaimableBytes)))
+		storageSummary = fmt.Sprintf("%s recuperables en caché e imágenes sin uso.", docker.FormatBytes(uint64(max(int64(0), report.Storage.TotalReclaimableBytes))))
 	} else if report.Storage.TotalReclaimableBytes > 5*1024*1024*1024 {
 		storageSev = SeverityWarning
-		storageSummary = fmt.Sprintf("%s recuperables en imágenes/volúmenes huérfanos.", docker.FormatBytes(uint64(report.Storage.TotalReclaimableBytes)))
+		storageSummary = fmt.Sprintf("%s recuperables en imágenes/volúmenes huérfanos.", docker.FormatBytes(uint64(max(int64(0), report.Storage.TotalReclaimableBytes))))
 	}
 
 	containersSev := SeverityOK
 	containersSummary := fmt.Sprintf("%d contenedores activos y estables.", runningCount)
-	if restartLoopCount > 0 || oomCount > 0 {
+	if restartLoopCount > 0 || oomCount > 0 || execErrCount > 0 {
 		containersSev = SeverityCritical
-		containersSummary = fmt.Sprintf("%d en bucle de reinicios o terminados por OOM.", restartLoopCount+oomCount)
+		containersSummary = fmt.Sprintf("%d con fallo crítico (reinicios/OOM/entrypoint).", restartLoopCount+oomCount+execErrCount)
+	} else if unhealthyCount > 0 {
+		containersSev = SeverityWarning
+		containersSummary = fmt.Sprintf("%d activos (%d unhealthy), %d detenidos.", runningCount, unhealthyCount, stoppedCount)
 	} else if stoppedCount > 0 {
 		containersSummary = fmt.Sprintf("%d activos, %d detenidos.", runningCount, stoppedCount)
 	}
 
 	secSev := SeverityOK
 	secSummary := "Aislamiento y configuración de puertos estándar."
-	if securityCount > 0 {
+	if hasCriticalSecurity {
+		secSev = SeverityCritical
+		secSummary = fmt.Sprintf("%d alertas de seguridad (incluye riesgo crítico).", securityCount)
+	} else if securityCount > 0 {
 		secSev = SeverityWarning
 		secSummary = fmt.Sprintf("%d advertencias de seguridad identificadas.", securityCount)
 	}
@@ -337,92 +430,73 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 		{Name: "Seguridad", Status: secSev, Summary: secSummary},
 	}
 
-	// 5. Histórico y Análisis de Tendencias (Memory creep, disk growth, restart spikes)
-	histStore := history.LoadHistory("")
-	snap := history.Snapshot{
-		Timestamp:   time.Now(),
-		DockerBytes: report.Storage.TotalDockerBytes,
-		Containers:  make(map[string]history.ContainerSample),
-	}
-	for _, c := range containers {
-		name := "unnamed"
-		if len(c.Names) > 0 {
-			name = strings.TrimPrefix(c.Names[0], "/")
+	// 5. Historical Snapshot & Drift Detection using REAL memory/CPU metrics
+	if !opts.DisableHistory {
+		histStore := history.LoadHistory(opts.HistoryPath)
+		snap := history.Snapshot{
+			Timestamp:   now,
+			DockerBytes: report.Storage.TotalDockerBytes,
+			Containers:  make(map[string]history.ContainerSample, len(containers)),
 		}
-		var restarts int
-		var mem uint64
-		if insp, err := cli.InspectContainer(ctx, c.ID); err == nil {
-			restarts = insp.RestartCount
-			if insp.HostConfig != nil {
-				mem = uint64(insp.HostConfig.Memory)
+		for _, c := range containers {
+			name := "unnamed"
+			if len(c.Names) > 0 {
+				name = strings.TrimPrefix(c.Names[0], "/")
+			}
+			var restarts int
+			if insp, ok := inspectByID[c.ID]; ok {
+				restarts = insp.RestartCount
+			}
+			var memUsage uint64
+			var cpuPct float64
+			if strings.ToLower(c.State) == "running" {
+				if metrics, err := cli.FetchContainerMetrics(ctx, c); err == nil && metrics != nil {
+					memUsage = metrics.MemUsage
+					cpuPct = metrics.CPUPercent
+				}
+			}
+			snap.Containers[name] = history.ContainerSample{
+				ID:           c.ID,
+				Name:         name,
+				MemoryBytes:  memUsage,
+				CPUPercent:   cpuPct,
+				RestartCount: restarts,
+				State:        c.State,
 			}
 		}
-		snap.Containers[name] = history.ContainerSample{
-			ID:           c.ID,
-			Name:         name,
-			MemoryBytes:  mem,
-			RestartCount: restarts,
-			State:        c.State,
+		_ = histStore.RecordSnapshot(snap)
+		trends := histStore.AnalyzeTrends()
+		report.Trends = trends
+
+		for _, tr := range trends {
+			sev := SeverityInfo
+			if tr.IsWarning {
+				sev = SeverityWarning
+			}
+			issues = append(issues, Issue{
+				ID:             fmt.Sprintf("trend_%s_%s", tr.Target, tr.Metric),
+				Category:       CategoryContainer,
+				Severity:       sev,
+				Title:          fmt.Sprintf("Tendencia en '%s': %s", tr.Target, tr.ChangeText),
+				Target:         tr.Target,
+				Description:    fmt.Sprintf("%s varió de %s a %s.", tr.Metric, tr.OldValue, tr.NewValue),
+				RootCause:      "Deriva acumulada en el historial de uso.",
+				Recommendation: "Monitorea la curva de consumo para anticipar saturaciones o fugas de recursos.",
+				Timestamp:      tr.DetectedAt,
+			})
 		}
 	}
-	_ = histStore.RecordSnapshot(snap)
-	trends := histStore.AnalyzeTrends()
-	report.Trends = trends
 
-	for _, tr := range trends {
-		sev := SeverityInfo
-		if tr.IsWarning {
-			sev = SeverityWarning
-		}
-		issues = append(issues, Issue{
-			ID:             fmt.Sprintf("trend_%s_%s", tr.Target, tr.Metric),
-			Category:       CategoryContainer,
-			Severity:       sev,
-			Title:          fmt.Sprintf("Tendencia en '%s': %s", tr.Target, tr.ChangeText),
-			Target:         tr.Target,
-			Description:    fmt.Sprintf("%s varió de %s a %s.", tr.Metric, tr.OldValue, tr.NewValue),
-			RootCause:      "Deriva acumulada en el historial de uso.",
-			Recommendation: "Monitorea la curva de consumo para anticipar saturaciones o fugas de recursos.",
-			Timestamp:      tr.DetectedAt,
-		})
-	}
+	// 6. Calculate Health Score (0 - 100) using exported ComputeHealthScore
+	report.HealthScore, report.HealthLabel, report.HealthBadge = ComputeHealthScore(issues)
 
-	// 6. Calculate Health Score (0 - 100)
-	score := 100
-	for _, iss := range issues {
-		switch iss.Severity {
-		case SeverityCritical:
-			score -= 15
-		case SeverityWarning:
-			score -= 5
-		case SeverityInfo:
-			score -= 2
-		}
+	// 7. Sort and Select Top 3 Prioritized Actions
+	priority := map[Severity]int{
+		SeverityCritical: 3,
+		SeverityWarning:  2,
+		SeverityInfo:     1,
 	}
-	if score < 0 {
-		score = 0
-	}
-	report.HealthScore = score
-
-	if score >= 85 {
-		report.HealthLabel = "Excelente"
-		report.HealthBadge = "🟢"
-	} else if score >= 65 {
-		report.HealthLabel = "Precaución"
-		report.HealthBadge = "🟡"
-	} else {
-		report.HealthLabel = "Crítico"
-		report.HealthBadge = "🔴"
-	}
-
-	// 6. Sort and Select Top 3 Prioritized Actions
 	sort.SliceStable(issues, func(i, j int) bool {
-		// Critical before Warning, Warning before Info
-		priority := map[Severity]int{
-			SeverityCritical: 3,
-			SeverityWarning:  2,
-			SeverityInfo:     1,
-		}
 		if priority[issues[i].Severity] != priority[issues[j].Severity] {
 			return priority[issues[i].Severity] > priority[issues[j].Severity]
 		}
@@ -439,9 +513,11 @@ func RunAudit(ctx context.Context, cli *docker.Client) (*HealthReport, error) {
 	return report, nil
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
+func isAllNoneTags(tags []string) bool {
+	for _, t := range tags {
+		if t != "<none>:<none>" && t != "" {
+			return false
+		}
 	}
-	return b
+	return true
 }

@@ -1,0 +1,52 @@
+name: dockeretior
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+release: 1
+section: admin
+priority: optional
+maintainer: Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com>
+description: |
+  Dockeretior (alias dockereitor) combina una TUI interactiva para Docker/Compose
+  con AutoDoctor y un daemon OpenTelemetry/Prometheus headless en :8080/metrics
+  (métricas de host tipo node_exporter + contenedores tipo cAdvisor).
+homepage: https://github.com/mario-ezquerro/dockeretior
+license: MIT
+
+provides:
+  - dockereitor
+
+contents:
+  - src: dist/dockeretior
+    dst: /usr/bin/dockeretior
+    file_info:
+      mode: 0755
+  - src: dockeretior
+    dst: /usr/bin/dockereitor
+    type: symlink
+  - src: packaging/systemd/dockeretior.service
+    dst: /usr/lib/systemd/system/dockeretior.service
+    file_info:
+      mode: 0644
+  - src: packaging/config/dockeretior.env
+    dst: /etc/sysconfig/dockeretior
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/dockeretior/LICENSE
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/dockeretior/README.md
+    file_info:
+      mode: 0644
+  - src: docs/PROMETHEUS.md
+    dst: /usr/share/doc/dockeretior/PROMETHEUS.md
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh
+  postremove: packaging/scripts/postremove.sh

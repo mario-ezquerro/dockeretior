@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +15,17 @@ import (
 	"time"
 
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
+)
+
+const (
+	defaultAlertCooldown = 30 * time.Minute
+	alertStateRetention  = 24 * time.Hour
+	maxErrorBodyBytes    = 512
+)
+
+var (
+	httpClient      = &http.Client{Timeout: 10 * time.Second}
+	telegramAPIBase = "https://api.telegram.org"
 )
 
 // AlertConfig stores notification endpoints and credentials.
@@ -26,27 +39,36 @@ type AlertConfig struct {
 
 // AlertPayload defines the structured notification.
 type AlertPayload struct {
-	ServerName     string               `json:"server_name"`
-	Title          string               `json:"title"`
-	Target         string               `json:"target"`
-	Severity       autodoctor.Severity  `json:"severity"`
-	RootCause      string               `json:"root_cause"`
-	Recommendation string               `json:"recommendation"`
-	Timestamp      time.Time            `json:"timestamp"`
+	ServerName     string              `json:"server_name"`
+	Title          string              `json:"title"`
+	Target         string              `json:"target"`
+	Severity       autodoctor.Severity `json:"severity"`
+	RootCause      string              `json:"root_cause"`
+	Recommendation string              `json:"recommendation"`
+	Timestamp      time.Time           `json:"timestamp"`
 }
 
-// DefaultAlertConfigPath returns the config file path.
-func DefaultAlertConfigPath() string {
+func configDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = "."
 	}
 	dir := filepath.Join(home, ".dockeretior")
-	_ = os.MkdirAll(dir, 0755)
-	return filepath.Join(dir, "alerts.json")
+	_ = os.MkdirAll(dir, 0700)
+	return dir
 }
 
-// LoadAlertConfig loads notification settings or creates a template.
+// DefaultAlertConfigPath returns the config file path.
+func DefaultAlertConfigPath() string {
+	return filepath.Join(configDir(), "alerts.json")
+}
+
+// DefaultAlertStatePath returns the deduplication/cooldown state file path.
+func DefaultAlertStatePath() string {
+	return filepath.Join(configDir(), "alerts_state.json")
+}
+
+// LoadAlertConfig loads notification settings or returns defaults.
 func LoadAlertConfig(customPath string) AlertConfig {
 	path := customPath
 	if path == "" {
@@ -71,7 +93,7 @@ func LoadAlertConfig(customPath string) AlertConfig {
 	return cfg
 }
 
-// SaveAlertConfig writes the configuration to disk.
+// SaveAlertConfig writes the configuration atomically to disk with 0600 permissions.
 func SaveAlertConfig(cfg AlertConfig, customPath string) error {
 	path := customPath
 	if path == "" {
@@ -82,7 +104,43 @@ func SaveAlertConfig(cfg AlertConfig, customPath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return writeFileAtomic(path, data, 0600)
+}
+
+func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".dockeretior_alerts_*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // DispatchAlert sends an alert to configured Webhooks and Telegram.
@@ -93,34 +151,107 @@ func DispatchAlert(ctx context.Context, cfg AlertConfig, payload AlertPayload) e
 
 	msg := FormatAlertMessage(cfg.ServerName, payload)
 
-	var errs []string
+	var errs []error
 
 	// 1. Send to Webhook (Slack / Discord / generic HTTP POST)
 	if cfg.WebhookURL != "" {
 		if err := sendWebhook(ctx, cfg.WebhookURL, msg, payload); err != nil {
-			errs = append(errs, fmt.Sprintf("webhook: %v", err))
+			errs = append(errs, fmt.Errorf("webhook: %w", err))
 		}
 	}
 
 	// 2. Send to Telegram
 	if cfg.TelegramBotToken != "" && cfg.TelegramChatID != "" {
 		if err := sendTelegram(ctx, cfg.TelegramBotToken, cfg.TelegramChatID, msg); err != nil {
-			errs = append(errs, fmt.Sprintf("telegram: %v", err))
+			errs = append(errs, fmt.Errorf("telegram: %w", err))
 		}
 	}
 
-	if len(errs) > 0 {
-		return fmt.Errorf("dispatch errors: %s", strings.Join(errs, "; "))
-	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
-// FormatAlertMessage formats the alert into clean markdown text.
+// DispatchReport sends critical issues from an AutoDoctor HealthReport with per-issue cooldown deduplication.
+func DispatchReport(ctx context.Context, cfg AlertConfig, report *autodoctor.HealthReport, statePath string, cooldown time.Duration) (int, error) {
+	if !cfg.Enabled || report == nil {
+		return 0, nil
+	}
+	if cfg.WebhookURL == "" && (cfg.TelegramBotToken == "" || cfg.TelegramChatID == "") {
+		return 0, nil
+	}
+	if cooldown <= 0 {
+		cooldown = defaultAlertCooldown
+	}
+	if statePath == "" {
+		statePath = DefaultAlertStatePath()
+	}
+
+	lastSent := make(map[string]time.Time)
+	if data, err := os.ReadFile(statePath); err == nil {
+		_ = json.Unmarshal(data, &lastSent)
+	}
+
+	now := time.Now()
+	var sent int
+	var errs []error
+
+	for _, iss := range report.Issues {
+		if iss.Severity != autodoctor.SeverityCritical {
+			continue
+		}
+		if ts, ok := lastSent[iss.ID]; ok && now.Sub(ts) < cooldown {
+			continue
+		}
+
+		payload := AlertPayload{
+			ServerName:     cfg.ServerName,
+			Title:          iss.Title,
+			Target:         iss.Target,
+			Severity:       iss.Severity,
+			RootCause:      iss.RootCause,
+			Recommendation: iss.Recommendation,
+			Timestamp:      iss.Timestamp,
+		}
+		if payload.Timestamp.IsZero() {
+			payload.Timestamp = now
+		}
+
+		if err := DispatchAlert(ctx, cfg, payload); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", iss.ID, err))
+			continue
+		}
+
+		lastSent[iss.ID] = now
+		sent++
+	}
+
+	// Prune stale deduplication entries older than 24h
+	for id, ts := range lastSent {
+		if now.Sub(ts) > alertStateRetention {
+			delete(lastSent, id)
+		}
+	}
+
+	if stateData, err := json.MarshalIndent(lastSent, "", "  "); err == nil {
+		if err := writeFileAtomic(statePath, stateData, 0600); err != nil {
+			errs = append(errs, fmt.Errorf("save alert state: %w", err))
+		}
+	}
+
+	return sent, errors.Join(errs...)
+}
+
+// FormatAlertMessage formats the alert into clean text with severity-appropriate icon.
 func FormatAlertMessage(serverName string, payload AlertPayload) string {
 	icon := "🚨"
-	if payload.Severity == autodoctor.SeverityWarning {
+	switch payload.Severity {
+	case autodoctor.SeverityCritical:
+		icon = "🚨"
+	case autodoctor.SeverityWarning:
 		icon = "⚠️"
+	case autodoctor.SeverityInfo:
+		icon = "ℹ️"
+	case autodoctor.SeverityOK:
+		icon = "✅"
 	}
 
 	var sb strings.Builder
@@ -136,8 +267,13 @@ func FormatAlertMessage(serverName string, payload AlertPayload) string {
 	return sb.String()
 }
 
+func readErrorSnippet(r io.Reader) string {
+	data, _ := io.ReadAll(io.LimitReader(r, maxErrorBodyBytes))
+	return strings.TrimSpace(string(data))
+}
+
 func sendWebhook(ctx context.Context, webhookURL string, text string, payload AlertPayload) error {
-	bodyMap := map[string]interface{}{
+	bodyMap := map[string]any{
 		"text":     text,
 		"content":  text, // For Discord compatibility
 		"server":   payload.ServerName,
@@ -156,14 +292,20 @@ func sendWebhook(ctx context.Context, webhookURL string, text string, payload Al
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 
 	if resp.StatusCode >= 400 {
+		snippet := readErrorSnippet(resp.Body)
+		if snippet != "" {
+			return fmt.Errorf("webhook responded with HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return fmt.Errorf("webhook responded with HTTP %d", resp.StatusCode)
 	}
 
@@ -171,7 +313,7 @@ func sendWebhook(ctx context.Context, webhookURL string, text string, payload Al
 }
 
 func sendTelegram(ctx context.Context, token, chatID, text string) error {
-	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
+	apiURL := fmt.Sprintf("%s/bot%s/sendMessage", strings.TrimRight(telegramAPIBase, "/"), token)
 	form := url.Values{}
 	form.Set("chat_id", chatID)
 	form.Set("text", text)
@@ -182,14 +324,20 @@ func sendTelegram(ctx context.Context, token, chatID, text string) error {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 
 	if resp.StatusCode >= 400 {
+		snippet := readErrorSnippet(resp.Body)
+		if snippet != "" {
+			return fmt.Errorf("telegram API responded with HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return fmt.Errorf("telegram API responded with HTTP %d", resp.StatusCode)
 	}
 

@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
 
 // Snapshot represents a point-in-time metrics sample.
 type Snapshot struct {
-	Timestamp      time.Time                  `json:"timestamp"`
-	DockerBytes    int64                      `json:"docker_bytes"`
-	Containers     map[string]ContainerSample `json:"containers"` // name -> sample
+	Timestamp   time.Time                  `json:"timestamp"`
+	DockerBytes int64                      `json:"docker_bytes"`
+	Containers  map[string]ContainerSample `json:"containers"` // name -> sample
 }
 
 // ContainerSample tracks key metrics for trend detection.
@@ -28,13 +29,13 @@ type ContainerSample struct {
 
 // TrendFinding highlights significant changes over time.
 type TrendFinding struct {
-	Target      string    `json:"target"`
-	Metric      string    `json:"metric"`
-	ChangeText  string    `json:"change_text"`
-	OldValue    string    `json:"old_value"`
-	NewValue    string    `json:"new_value"`
-	IsWarning   bool      `json:"is_warning"`
-	DetectedAt  time.Time `json:"detected_at"`
+	Target     string    `json:"target"`
+	Metric     string    `json:"metric"`
+	ChangeText string    `json:"change_text"`
+	OldValue   string    `json:"old_value"`
+	NewValue   string    `json:"new_value"`
+	IsWarning  bool      `json:"is_warning"`
+	DetectedAt time.Time `json:"detected_at"`
 }
 
 // HistoryStore persists and analyzes past snapshots.
@@ -51,7 +52,7 @@ func DefaultHistoryPath() string {
 		home = "."
 	}
 	dir := filepath.Join(home, ".dockeretior")
-	_ = os.MkdirAll(dir, 0755)
+	_ = os.MkdirAll(dir, 0700)
 	return filepath.Join(dir, "metrics_history.json")
 }
 
@@ -74,7 +75,8 @@ func LoadHistory(customPath string) *HistoryStore {
 	return hs
 }
 
-// RecordSnapshot appends a new snapshot and prunes older ones (keeping last 500 samples).
+// RecordSnapshot appends a new snapshot, prunes older ones (keeping last 500 samples),
+// and persists atomically with 0600 permissions.
 func (hs *HistoryStore) RecordSnapshot(snap Snapshot) error {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
@@ -91,7 +93,43 @@ func (hs *HistoryStore) RecordSnapshot(snap Snapshot) error {
 		return err
 	}
 
-	return os.WriteFile(hs.filePath, data, 0644)
+	return writeFileAtomic(hs.filePath, data, 0600)
+}
+
+func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".metrics_history_*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // AnalyzeTrends compares the latest snapshot against earlier ones to detect drift.
@@ -132,8 +170,15 @@ func (hs *HistoryStore) AnalyzeTrends() []TrendFinding {
 		}
 	}
 
-	// 2. Analyze Container Memory Creep and Restarts
-	for name, curSample := range latest.Containers {
+	// 2. Analyze Container Memory Creep and Restarts in deterministic order
+	names := make([]string, 0, len(latest.Containers))
+	for name := range latest.Containers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		curSample := latest.Containers[name]
 		prevSample, ok := baseline.Containers[name]
 		if !ok {
 			continue
@@ -175,14 +220,15 @@ func (hs *HistoryStore) AnalyzeTrends() []TrendFinding {
 }
 
 func formatBytes(b uint64) string {
-	const unit = 1024
+	const unit = uint64(1024)
+	const suffixes = "KMGTPE"
 	if b < unit {
 		return fmt.Sprintf("%d B", b)
 	}
-	div, exp := uint64(unit), 0
-	for n := b / unit; n >= unit; n /= unit {
+	div, exp := unit, 0
+	for n := b / unit; n >= unit && exp < len(suffixes)-1; n /= unit {
 		div *= unit
 		exp++
 	}
-	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), suffixes[exp])
 }

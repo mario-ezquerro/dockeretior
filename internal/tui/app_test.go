@@ -1,0 +1,346 @@
+package tui
+
+import (
+	"context"
+	"io"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/system"
+	"github.com/mario-ezquerro/dockeretior/internal/compose"
+	"github.com/mario-ezquerro/dockeretior/internal/daemon"
+	"github.com/mario-ezquerro/dockeretior/internal/docker"
+)
+
+type stubDockerAPI struct {
+	containers []types.Container
+	stopCalls  int
+	startCalls int
+	logsText   string
+	inspect    types.ContainerJSON
+}
+
+func (s *stubDockerAPI) ListContainers(context.Context, bool) ([]types.Container, error) {
+	return s.containers, nil
+}
+func (s *stubDockerAPI) RestartContainer(context.Context, string) error { return nil }
+func (s *stubDockerAPI) StopContainer(context.Context, string) error {
+	s.stopCalls++
+	return nil
+}
+func (s *stubDockerAPI) StartContainer(context.Context, string) error {
+	s.startCalls++
+	return nil
+}
+func (s *stubDockerAPI) PauseContainer(context.Context, string) error   { return nil }
+func (s *stubDockerAPI) UnpauseContainer(context.Context, string) error { return nil }
+func (s *stubDockerAPI) RemoveContainer(context.Context, string, bool) error {
+	return nil
+}
+func (s *stubDockerAPI) InspectContainer(context.Context, string) (types.ContainerJSON, error) {
+	return s.inspect, nil
+}
+func (s *stubDockerAPI) GetContainerLogs(context.Context, string, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(s.logsText)), nil
+}
+func (s *stubDockerAPI) FetchContainerLogs(context.Context, string, string) (string, error) {
+	return s.logsText, nil
+}
+func (s *stubDockerAPI) FetchContainerMetrics(_ context.Context, c types.Container) (*docker.ContainerMetrics, error) {
+	return &docker.ContainerMetrics{
+		ContainerID: c.ID,
+		Name:        getContainerName(c),
+		IsRunning:   strings.ToLower(c.State) == "running",
+		State:       c.State,
+	}, nil
+}
+func (s *stubDockerAPI) ServerInfo(context.Context) (system.Info, error) {
+	return system.Info{ServerVersion: "27.0.0", OperatingSystem: "Linux", NCPU: 4}, nil
+}
+func (s *stubDockerAPI) DiskUsage(context.Context) (types.DiskUsage, error) {
+	return types.DiskUsage{}, nil
+}
+func (s *stubDockerAPI) PruneUnused(context.Context) (uint64, error) { return 0, nil }
+func (s *stubDockerAPI) Close() error                                { return nil }
+
+type stubDaemonCtl struct {
+	status daemon.Status
+	calls  []string
+}
+
+func (d *stubDaemonCtl) Status(context.Context) daemon.Status { return d.status }
+func (d *stubDaemonCtl) Start(context.Context) (string, error) {
+	d.calls = append(d.calls, "start")
+	d.status.Active = true
+	d.status.ActiveState = "active"
+	d.status.HealthOK = true
+	return "started", nil
+}
+func (d *stubDaemonCtl) Stop(context.Context) (string, error) {
+	d.calls = append(d.calls, "stop")
+	d.status.Active = false
+	d.status.ActiveState = "inactive"
+	d.status.HealthOK = false
+	return "stopped", nil
+}
+func (d *stubDaemonCtl) Restart(context.Context) (string, error) {
+	d.calls = append(d.calls, "restart")
+	return "restarted", nil
+}
+func (d *stubDaemonCtl) Enable(context.Context) (string, error) {
+	d.calls = append(d.calls, "enable")
+	d.status.Enabled = true
+	d.status.EnabledState = "enabled"
+	return "enabled", nil
+}
+func (d *stubDaemonCtl) Disable(context.Context) (string, error) {
+	d.calls = append(d.calls, "disable")
+	d.status.Enabled = false
+	d.status.EnabledState = "disabled"
+	return "disabled", nil
+}
+func (d *stubDaemonCtl) Install(context.Context) (string, error) {
+	d.calls = append(d.calls, "install")
+	d.status.UnitInstalled = true
+	return "installed", nil
+}
+func (d *stubDaemonCtl) Uninstall(context.Context) (string, error) {
+	d.calls = append(d.calls, "uninstall")
+	return "uninstalled", nil
+}
+func (d *stubDaemonCtl) Logs(context.Context, int) (string, error) {
+	return "log line 1\nlog line 2", nil
+}
+func (d *stubDaemonCtl) MetricsPreview(context.Context, int) (string, error) {
+	return "node_load1 0.5\ndockeretior_up 1", nil
+}
+func (d *stubDaemonCtl) Config() daemon.Config { return daemon.DefaultConfig() }
+
+func newTestContainersModel(stub *stubDockerAPI, supervisorMode bool) AppModel {
+	dCtl := &stubDaemonCtl{status: daemon.Status{Backend: daemon.BackendSystemdSystem, ListenAddr: ":8080", MetricsURL: "http://127.0.0.1:8080/metrics"}}
+	m := NewAppWithOptions(stub, "", AppOptions{
+		SupervisorMode:    supervisorMode,
+		StartInContainers: true,
+		DaemonController:  dCtl,
+		DisableAutoAlerts: true,
+	})
+	m.width = 100
+	m.height = 30
+	return m
+}
+
+func TestMainMenuAndDaemonActions(t *testing.T) {
+	stub := &stubDockerAPI{
+		containers: []types.Container{{ID: "c1", Names: []string{"/web"}, State: "running"}},
+	}
+	dCtl := &stubDaemonCtl{
+		status: daemon.Status{
+			Backend:      daemon.BackendSystemdSystem,
+			ListenAddr:   ":8080",
+			MetricsURL:   "http://127.0.0.1:8080/metrics",
+			ActiveState:  "inactive",
+			EnabledState: "disabled",
+		},
+	}
+
+	m := NewAppWithOptions(stub, "", AppOptions{DaemonController: dCtl, DisableAutoAlerts: true})
+	m.width = 100
+	m.height = 30
+	if m.state != viewMenu {
+		t.Fatalf("expected initial state viewMenu, got %d", m.state)
+	}
+
+	// Start daemon from main menu with 's'
+	u, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	got := u.(AppModel)
+	if cmd == nil {
+		t.Fatalf("expected daemon start cmd")
+	}
+	res := cmd()
+	u, _ = got.Update(res)
+	got = u.(AppModel)
+	if !got.daemonStatus.Active {
+		t.Errorf("expected daemon active after 's' start")
+	}
+
+	// Enable daemon with 'e'
+	u, cmd = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	got = u.(AppModel)
+	res = cmd()
+	u, _ = got.Update(res)
+	got = u.(AppModel)
+	if !got.daemonStatus.Enabled {
+		t.Errorf("expected daemon enabled after 'e'")
+	}
+
+	// Open daemon console with '2'
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	got = u.(AppModel)
+	if got.state != viewDaemon {
+		t.Fatalf("expected viewDaemon on '2', got %d", got.state)
+	}
+
+	// Switch to metrics preview tab with 'l'
+	u, cmd = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	got = u.(AppModel)
+	if got.daemonTab != 1 || cmd == nil {
+		t.Fatalf("expected daemonTab=1 and preview cmd")
+	}
+	res = cmd()
+	u, _ = got.Update(res)
+	got = u.(AppModel)
+	if !strings.Contains(got.daemonPreview, "dockeretior_up") {
+		t.Errorf("unexpected metrics preview: %q", got.daemonPreview)
+	}
+
+	// Esc returns to viewMenu
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.state != viewMenu {
+		t.Errorf("expected Esc from viewDaemon to return to viewMenu, got %d", got.state)
+	}
+
+	// '1' enters containers dashboard; 'm' goes back to viewMenu
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	got = u.(AppModel)
+	if got.state != viewContainers {
+		t.Errorf("expected '1' to open viewContainers, got %d", got.state)
+	}
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	got = u.(AppModel)
+	if got.state != viewMenu {
+		t.Errorf("expected 'm' from viewContainers to return to viewMenu, got %d", got.state)
+	}
+}
+
+func TestKeyAOpensAutoDoctorInsteadOfStopping(t *testing.T) {
+	stub := &stubDockerAPI{
+		containers: []types.Container{
+			{ID: "c1", Names: []string{"/web"}, State: "running", Status: "Up 1h"},
+		},
+	}
+	m := newTestContainersModel(stub, false)
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	got := updated.(AppModel)
+	if got.state != viewAutoDoctor {
+		t.Fatalf("expected 'a' to open viewAutoDoctor (%d), got state %d", viewAutoDoctor, got.state)
+	}
+	if stub.stopCalls != 0 {
+		t.Fatalf("expected pressing 'a' NOT to call StopContainer, got %d calls", stub.stopCalls)
+	}
+	// Esc returns to viewContainers (prevState)
+	updated, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = updated.(AppModel)
+	if got.state != viewContainers {
+		t.Errorf("expected Esc from AutoDoctor to return to viewContainers, got %d", got.state)
+	}
+}
+
+func TestKeySStopContainer(t *testing.T) {
+	stub := &stubDockerAPI{
+		containers: []types.Container{
+			{ID: "c1", Names: []string{"/web"}, State: "running", Status: "Up 1h"},
+		},
+	}
+	m := newTestContainersModel(stub, false)
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if cmd == nil {
+		t.Fatalf("expected StopContainer command for 's'")
+	}
+	_ = cmd()
+	if stub.stopCalls != 1 {
+		t.Errorf("expected 1 StopContainer call, got %d", stub.stopCalls)
+	}
+}
+
+func TestComposeUsesSeparateCursor(t *testing.T) {
+	stub := &stubDockerAPI{
+		containers: []types.Container{
+			{ID: "c1", Names: []string{"/one"}, State: "running"},
+			{ID: "c2", Names: []string{"/two"}, State: "running"},
+		},
+	}
+	m := newTestContainersModel(stub, false)
+	m.cursor = 1
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	got := updated.(AppModel)
+	got.composeEntries = []compose.FileEntry{
+		{Name: "dir1/", IsDir: true},
+		{Name: "docker-compose.yml", IsCompose: true},
+	}
+	updated, _ = got.Update(tea.KeyMsg{Type: tea.KeyDown})
+	got = updated.(AppModel)
+
+	if got.cursor != 1 {
+		t.Errorf("expected container cursor to remain 1, got %d", got.cursor)
+	}
+	if got.composeCursor != 1 {
+		t.Errorf("expected composeCursor to move to 1, got %d", got.composeCursor)
+	}
+}
+
+func TestSupervisorExitSemantics(t *testing.T) {
+	stub := &stubDockerAPI{}
+
+	mSup := newTestContainersModel(stub, true)
+	u, cmd := mSup.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	got := u.(AppModel)
+	if cmd == nil || got.ShouldExitSupervisor() {
+		t.Errorf("expected 'q' in supervisor mode to quit TUI without exiting supervisor")
+	}
+
+	mSup2 := newTestContainersModel(stub, true)
+	u2, cmd2 := mSup2.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	got2 := u2.(AppModel)
+	if cmd2 == nil || !got2.ShouldExitSupervisor() {
+		t.Errorf("expected Ctrl+Q in supervisor mode to set ShouldExitSupervisor=true")
+	}
+
+	mDir := newTestContainersModel(stub, false)
+	u3, _ := mDir.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	got3 := u3.(AppModel)
+	if !got3.ShouldExitSupervisor() {
+		t.Errorf("expected 'q' in direct mode to set ShouldExitSupervisor=true")
+	}
+}
+
+func TestSystemInfoAndScrollViews(t *testing.T) {
+	stub := &stubDockerAPI{
+		containers: []types.Container{
+			{ID: "c1", Names: []string{"/web"}, State: "running"},
+		},
+		logsText: "line1\nline2",
+	}
+	m := newTestContainersModel(stub, false)
+
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	got := u.(AppModel)
+	if got.state != viewSystemInfo {
+		t.Fatalf("expected viewSystemInfo, got %d", got.state)
+	}
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.state != viewContainers {
+		t.Fatalf("expected Esc to return to viewContainers, got %d", got.state)
+	}
+
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	got = u.(AppModel)
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	got = u.(AppModel)
+	if got.doctorScroll != 10 {
+		t.Errorf("expected doctorScroll=10 after pgdown, got %d", got.doctorScroll)
+	}
+
+	mSup := newTestContainersModel(stub, true)
+	u, cmd := mSup.Update(tea.KeyMsg{Type: tea.KeyF4})
+	got = u.(AppModel)
+	if cmd != nil || !strings.Contains(got.statusMsg, "Modo supervisor") {
+		t.Errorf("expected supervisor warning on F4, got cmd=%v msg=%q", cmd, got.statusMsg)
+	}
+}

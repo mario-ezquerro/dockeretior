@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  # Dockeretior unifica host (node_exporter) + contenedores (cAdvisor) + AutoDoctor
+  # en el puerto por defecto de cAdvisor (:8080/metrics), vía OpenTelemetry y sin web UI.
+  - job_name: dockeretior
+    metrics_path: /metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets:
+          # En local (mismo host):
+          - "127.0.0.1:8080"
+          # Para varios servidores Docker, añade sus IPs/hostnames:
+          # - "10.0.0.11:8080"
+          # - "10.0.0.12:8080"
+        labels:
+          env: production

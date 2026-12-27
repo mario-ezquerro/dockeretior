@@ -1,64 +1,80 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"strings"
+	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 )
 
-func fetchLogs(cli *docker.Client, containerID string, tail string) (string, error) {
+func fetchLogs(cli docker.API, containerID string, tail string) (string, error) {
 	if cli == nil {
 		return "", fmt.Errorf("docker client not available")
 	}
 
-	reader, err := cli.GetContainerLogs(context.Background(), containerID, tail)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	raw, err := cli.FetchContainerLogs(ctx, containerID, tail)
 	if err != nil {
 		return "", err
 	}
-	defer reader.Close()
 
-	// Strip docker log headers (8-byte prefix per frame) or read as string
-	buf := new(bytes.Buffer)
-	rawBuf := make([]byte, 4096)
-	for {
-		n, err := reader.Read(rawBuf)
-		if n > 0 {
-			// Clean docker multiplexed header if present
-			chunk := rawBuf[:n]
-			for len(chunk) > 8 && (chunk[0] == 1 || chunk[0] == 2) && chunk[1] == 0 && chunk[2] == 0 && chunk[3] == 0 {
-				chunk = chunk[8:]
-			}
-			buf.Write(chunk)
-		}
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			break
-		}
+	lines := strings.Split(strings.TrimRight(raw, "\n"), "\n")
+	if len(lines) > 200 {
+		return strings.Join(lines[len(lines)-200:], "\n"), nil
 	}
-
-	lines := strings.Split(buf.String(), "\n")
-	if len(lines) > 50 {
-		return strings.Join(lines[len(lines)-50:], "\n"), nil
-	}
-	return buf.String(), nil
+	return strings.TrimRight(raw, "\n"), nil
 }
 
-func renderLogsView(containerName string, logContent string) string {
-	var s string
-	s += SelectedRowStyle.Render(fmt.Sprintf("─── LOGS EN VIVO :: %s ───", containerName)) + "\n\n"
-
-	if logContent == "" {
-		s += DimStyle.Render("(No se generaron logs aún)\n")
-	} else {
-		s += logContent + "\n"
+func renderLogsView(containerName string, logContent string, scroll int, width int, height int) string {
+	if width < 50 {
+		width = 80
+	}
+	if height < 10 {
+		height = 24
 	}
 
-	s += "\n" + HelpBarStyle.Render("[r: Refrescar] [q / Esc: Volver a la lista de contenedores]")
-	return s
+	header := padOrTruncate(SelectedRowStyle.Render(fmt.Sprintf("─── LOGS EN VIVO :: %s ───", containerName)), width)
+	footer := padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓/PgUp/PgDn: Scroll] [r: Refrescar] [q / Esc: Volver]"), width)
+
+	bodyHeight := height - 3 // header + blank + footer
+	if bodyHeight < 3 {
+		bodyHeight = 3
+	}
+
+	var logLines []string
+	if strings.TrimSpace(logContent) == "" {
+		logLines = []string{DimStyle.Render("(No se generaron logs aún)")}
+	} else {
+		logLines = strings.Split(logContent, "\n")
+	}
+
+	maxScroll := max(0, len(logLines)-bodyHeight)
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+
+	end := min(len(logLines), scroll+bodyHeight)
+	visible := logLines[scroll:end]
+
+	lines := make([]string, 0, height)
+	lines = append(lines, header)
+	lines = append(lines, strings.Repeat(" ", width))
+
+	for _, l := range visible {
+		lines = append(lines, padOrTruncate(l, width))
+	}
+	for len(lines) < height-1 {
+		lines = append(lines, strings.Repeat(" ", width))
+	}
+	lines = append(lines, footer)
+
+	return strings.Join(lines[:height], "\n")
 }

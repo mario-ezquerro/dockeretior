@@ -23,23 +23,22 @@ type ComposeProject struct {
 
 // Service represents a parsed service definition inside compose.
 type Service struct {
-	Image         string    `yaml:"image"`
-	ContainerName string    `yaml:"container_name"`
-	Ports         []string  `yaml:"ports"`
-	Environment   yaml.Node `yaml:"environment"`
-	Restart       string    `yaml:"restart"`
+	Image         string   `yaml:"image"`
+	ContainerName string   `yaml:"container_name"`
+	Ports         []string `yaml:"ports"`
+	Restart       string   `yaml:"restart"`
 }
 
-type rawCompose struct {
-	Services map[string]Service `yaml:"services"`
+type lightweightCompose struct {
+	Services map[string]any `yaml:"services"`
 }
 
 // FileEntry represents an item in the directory explorer.
 type FileEntry struct {
-	Name        string
-	Path        string
-	IsDir       bool
-	IsCompose   bool
+	Name         string
+	Path         string
+	IsDir        bool
+	IsCompose    bool
 	ServiceCount int
 }
 
@@ -64,6 +63,21 @@ func GetProcessCwd(pid int) string {
 	}
 	cwd, _ := os.Getwd()
 	return cwd
+}
+
+func inspectComposeYAML(path string) (isCompose bool, serviceCount int) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, 0
+	}
+	var lw lightweightCompose
+	if err := yaml.Unmarshal(data, &lw); err != nil {
+		return false, 0
+	}
+	if len(lw.Services) == 0 {
+		return false, 0
+	}
+	return true, len(lw.Services)
 }
 
 // ScanDirectory lists files, subfolders and any YAML compose files in the target directory.
@@ -99,7 +113,7 @@ func ScanDirectory(dir string) ([]FileEntry, error) {
 		}
 	}
 
-	// 2. Add YAML and Compose files
+	// 2. Add YAML and Compose files using lightweight inspection
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -108,13 +122,7 @@ func ScanDirectory(dir string) ([]FileEntry, error) {
 		ext := strings.ToLower(filepath.Ext(name))
 		if ext == ".yml" || ext == ".yaml" {
 			fullPath := filepath.Join(dir, name)
-			proj, parseErr := ParseComposeFile(fullPath)
-			svcCount := 0
-			isComp := false
-			if parseErr == nil && proj != nil && len(proj.Services) > 0 {
-				isComp = true
-				svcCount = len(proj.Services)
-			}
+			isComp, svcCount := inspectComposeYAML(fullPath)
 			results = append(results, FileEntry{
 				Name:         name,
 				Path:         fullPath,
@@ -128,30 +136,30 @@ func ScanDirectory(dir string) ([]FileEntry, error) {
 	return results, nil
 }
 
-// ParseComposeFile reads and parses a compose file.
+// ParseComposeFile reads and parses a compose file in a single pass.
 func ParseComposeFile(path string) (*ComposeProject, error) {
-	data, err := os.ReadFile(path)
+	stack, err := ParseComposeStack(path)
 	if err != nil {
-		return nil, fmt.Errorf("unable to read compose file: %w", err)
+		return nil, err
 	}
 
-	var raw rawCompose
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal compose YAML: %w", err)
+	services := make(map[string]Service, len(stack.Services))
+	for name, info := range stack.Services {
+		services[name] = Service{
+			Image:         info.Image,
+			ContainerName: info.ContainerName,
+			Ports:         info.Ports,
+			Restart:       info.Restart,
+		}
 	}
 
-	proj := &ComposeProject{
+	return &ComposeProject{
 		FilePath: path,
 		FileName: filepath.Base(path),
-		Services: raw.Services,
-	}
-
-	if stack, err := ParseComposeStack(path); err == nil {
-		proj.Stack = stack
-		proj.Graph = BuildTopologyGraph(stack)
-	}
-
-	return proj, nil
+		Services: services,
+		Stack:    stack,
+		Graph:    BuildTopologyGraph(stack),
+	}, nil
 }
 
 // ExecuteCommand runs a docker compose subcommand against a specific compose file.

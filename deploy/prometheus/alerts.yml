@@ -1,0 +1,65 @@
+groups:
+  - name: dockeretior_host_and_containers
+    rules:
+      - alert: DockeretiorDown
+        expr: dockeretior_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Dockeretior no puede comunicarse con Docker en {{ $labels.instance }}"
+          description: "La métrica dockeretior_up lleva más de 2 minutos en 0."
+
+      - alert: AutoDoctorHealthCritical
+        expr: dockeretior_autodoctor_health_score < 65
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Salud crítica en {{ $labels.instance }} (score {{ $value }}/100)"
+          description: "Ejecuta 'dockeretior --doctor' en el servidor para ver las 3 acciones prioritarias."
+
+      - alert: ContainerOOMKilled
+        expr: container_oom_killed == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Contenedor {{ $labels.name }} terminado por OOM Killer"
+          description: "El contenedor {{ $labels.name }} ({{ $labels.image }}) alcanzó su límite de memoria."
+
+      - alert: ContainerRestartSpike
+        expr: increase(container_restarts_total[15m]) >= 3
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Reinicios frecuentes en {{ $labels.name }}"
+          description: "El contenedor {{ $labels.name }} se ha reiniciado {{ $value }} veces en 15 minutos."
+
+      - alert: HostMemoryLow
+        expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) < 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memoria disponible baja en {{ $labels.instance }}"
+          description: "Queda menos del 10% de RAM disponible en el host."
+
+      - alert: HostDiskAlmostFull
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Poco espacio en / en {{ $labels.instance }}"
+          description: "Queda menos del 10% de espacio disponible en la raíz del servidor."
+
+      - alert: DockerReclaimableStorageHigh
+        expr: dockeretior_docker_reclaimable_bytes{type="total"} > 10 * 1024 * 1024 * 1024
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Más de 10 GB recuperables en Docker ({{ $labels.instance }})"
+          description: "Ejecuta 'dockeretior' -> AutoDoctor ('a') -> Limpiar ('c') para liberar imágenes dangling y caché."
