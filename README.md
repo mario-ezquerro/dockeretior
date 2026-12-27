@@ -130,7 +130,26 @@ sudo systemctl enable --now dockeretior.service
 
 Ver configuración de Prometheus, alertas y OTLP en [docs/PROMETHEUS.md](docs/PROMETHEUS.md).
 
-### Opción 2: Binario precompilado (macOS Apple Silicon M1/M2/M3/M4 y Linux Intel)
+### Opción 2: macOS (Apple Silicon M1/M2/M3/M4 e Intel)
+
+**Instalador rápido en 1 línea (exclusivo para macOS):**
+> Si se ejecuta en Linux u otro SO, `install.sh` avisa y **se detiene sin hacer cambios** para evitar conflictos con `dnf`/RPM/`systemd`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mario-ezquerro/dockeretior/main/install.sh | sh
+```
+
+**O con Homebrew:**
+```bash
+brew tap mario-ezquerro/dockeretior https://github.com/mario-ezquerro/dockeretior.git
+brew install dockeretior   # o: brew install dockereitor
+# Opcional: daemon OpenTelemetry (:8080/metrics) vía launchd
+brew services start dockeretior
+```
+
+Detecta automáticamente **Docker Desktop**, **OrbStack**, **Colima** y `DOCKER_HOST`. Consulta [docs/PROMETHEUS.md](docs/PROMETHEUS.md) para ver las diferencias de métricas de host entre Linux y macOS.
+
+### Opción 3: Binario precompilado manual (macOS M3 / Linux Intel)
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
@@ -148,7 +167,7 @@ sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 ```
 
-### Opción 3: Compilar desde código fuente
+### Opción 4: Compilar desde código fuente
 
 ```bash
 # 1. Clonar el repositorio
@@ -162,7 +181,7 @@ make build
 sudo make install
 ```
 
-### Opción 4: Vía `go install`
+### Opción 5: Vía `go install`
 
 ```bash
 go install github.com/mario-ezquerro/dockeretior/cmd/dockeretior@latest

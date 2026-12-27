@@ -95,6 +95,51 @@ dockeretior --daemon --metrics-addr :8080
 
 ---
 
+## 2.1. Soporte en macOS (Apple Silicon M1–M4 e Intel)
+
+### Instalador rápido en 1 línea (`install.sh`, exclusivo para macOS)
+
+> **Aviso de seguridad:** `install.sh` comprueba `uname -s` al principio. Si se ejecuta en Linux u otro sistema distinto de macOS (`Darwin`), **muestra un aviso y se detiene sin modificar nada** para evitar conflictos con `dnf`, RPM o `systemd`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mario-ezquerro/dockeretior/main/install.sh | sh
+```
+
+Detecta automáticamente `arm64` (M1/M2/M3/M4) o `x86_64` (Intel), verifica el checksum `SHA256SUMS.txt`, instala `dockeretior` (y el enlace `dockereitor`) en `/opt/homebrew/bin` o `/usr/local/bin` y limpia la cuarentena de Gatekeeper.
+
+### Homebrew (`brew install`)
+
+```bash
+brew tap mario-ezquerro/dockeretior https://github.com/mario-ezquerro/dockeretior.git
+brew install dockeretior   # o: brew install dockereitor
+
+# Opcional: ejecutar el daemon OpenTelemetry (:8080/metrics) como servicio launchd
+brew services start dockeretior
+brew services stop dockeretior
+```
+
+### Sockets Docker detectados automáticamente en macOS
+
+| Motor / Entorno | Socket detectado automáticamente |
+| :--- | :--- |
+| **Docker Desktop** | `~/.docker/run/docker.sock` |
+| **OrbStack** | `~/.orbstack/run/docker.sock` |
+| **Colima** | `~/.colima/default/docker.sock` |
+| **Otro (Lima, Podman, SSH remoto)** | Variable de entorno `DOCKER_HOST` |
+| **Linux estándar / rootless** | `/var/run/docker.sock` y `/run/user/$UID/docker.sock` |
+
+### Diferencias de métricas y daemon: Linux vs macOS
+
+| Componente | Linux | macOS (Apple Silicon / Intel) |
+| :--- | :--- | :--- |
+| **Contenedores (`container_*`, cAdvisor)** | Completo | Completo (vía socket Docker Desktop / OrbStack / Colima) |
+| **AutoDoctor y disco (`dockeretior_*`)** | Completo | Completo |
+| **Host (`node_*`, tipo `node_exporter`)** | Completo (`/proc/stat`, `meminfo`, `loadavg`, `net/dev`, `diskstats`, `statfs`, `file-nr`, `uptime`, `uname`) | Solo `node_uname_info` (`host_other.go`), ya que macOS/Darwin no expone `/proc` |
+| **Daemon en segundo plano** | `systemd` (`dockeretior.service` sistema o `--user`) con fallback PID | Proceso local (`~/.dockeretior/daemon.pid` + `daemon.log`) o `brew services` (`launchd`) |
+| **Contenedores extra ejecutados** | **Ninguno (0 contenedores)** | **Ninguno (0 contenedores)** |
+
+---
+
 ## 3. Verificación rápida de los endpoints
 
 ```bash
