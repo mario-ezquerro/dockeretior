@@ -13,106 +13,130 @@
 
 <br/>
 
-**Supervisor interactivo y residente de pseudo-terminal (PTY) para Docker y Docker Compose con diagnóstico inteligente AutoDoctor.**
+**Supervisor residente SSH estilo Borland SideKick / Norton Commander con editor Notepad integrado, AutoDoctor, Docker Compose visual y daemon OpenTelemetry/Prometheus.**
 
-[Características](#-características) • [Instalación](#-instalación) • [Uso y Atajos](#-uso-y-atajos) • [Integración SSH](#-integración-permanente-por-ssh) • [Licencia](#-licencia)
+[Características](#-características) • [Instalación](#-instalación) • [Uso y Atajos](#-uso-y-atajos) • [Notepad](#-editor-notepad-integrado) • [Integración SSH](#-integración-automática-por-ssh) • [Licencia](#-licencia)
 
 </div>
 
 ---
 
-## 💡 ¿Qué es Dockeretior?
+## 💡 ¿Qué es Dockeretior v1.5?
 
-**Dockeretior** actúa como un proxy transparente de pseudo-terminal (PTY) entre tu conexión de terminal (o sesión remota por **SSH**) y tu shell habitual (`bash` o `zsh`).
+**Dockeretior** (alias `dockereitor`) actúa por defecto como un **supervisor residente de pseudo-terminal (PTY)** en tus sesiones interactivas y conexiones **SSH** (`/etc/profile.d/zz-dockeretior.sh`).
 
-Permanece **completamente latente e invisible** en segundo plano mientras trabajas normalmente en la línea de comandos. Cuando necesitas inspeccionar contenedores, depurar un servicio caído o revisar tus proyectos Compose, basta con pulsar:
+Permanece **invisible** mientras trabajas con normalidad en tu shell (`bash` o `zsh`). Cuando pulsas la combinación mágica:
 
-$$\boxed{\text{Ctrl}} + \boxed{\text{Alt / Option}} + \boxed{\text{Espacio}}$$
+- **`Ctrl + \`** (la más fiable en SSH/macOS/Linux)
+- **`F12`**
+- **`Ctrl + Alt / Option + Espacio`**
 
-Al instante, la shell actual se **congela en segundo plano** sin interrumpir ningún proceso, se conmuta al búfer alternativo del terminal (`\x1b[?1049h`), y se despliega una interfaz gráfica en terminal (TUI) de alto rendimiento construida con [Bubble Tea](https://github.com/charmbracelet/bubbletea), [Lip Gloss](https://github.com/charmbracelet/lipgloss) y el SDK oficial de Docker.
+Al instante aparece centrado en pantalla un **menú estilo Borland SideKick** con la paleta clásica de **16 colores de Norton Commander** (azul `#0000AA`, cian `#00AAAA`/`#55FFFF`, amarillo `#FFFF55`, marcos dobles `╔═╗║╚═╝` y barra inferior de teclas de función `F1`–`F10`).
 
-Al terminar o volver a pulsar la combinación, la pantalla vuelve de forma **100% limpia e intacta** al comando o cursor donde estabas.
+Al cerrar con `Esc` / `F10` (o volver a pulsar el atajo), regresas de forma limpia e intacta a tu shell — conservando en memoria el estado del editor **Notepad** entre invocaciones.
 
 ---
 
+## ✨ Características
+
+- 🖥️ **Estética clásica Norton Commander & menú centrado Borland SideKick:**
+  - Paleta DOS de 16 colores (`#0000AA`, `#00AAAA`, `#55FFFF`, `#FFFF55`, `#FFFFFF`, `#AA0000`).
+  - Menú principal emergente centrado horizontal y verticalmente sobre fondo negro con sombra, manejado con **`F1`–`F7`** y **`Esc`/`F10`**.
+  - Resumen en vivo del daemon OpenTelemetry y controles rápidos (`s` Start/Stop, `r` Restart, `e` Enable/Disable, `i` Install).
+- 📝 **Editor de texto integrado `Notepad` (`F3` o `dockeretior --notepad [archivo]`):**
+  - Bloc de notas persistente por defecto en `~/.dockeretior/notepad.txt` o edición directa de cualquier archivo de configuración / YAML (`F4`/`e` desde la vista Compose).
+  - Barra clásica de funciones `F1`–`F10`, explorador Norton de archivos (`F3`), búsqueda insensible a mayúsculas (`F5`/`Ctrl+N`), ir a línea (`F7`), borrar/copiar/pegar/duplicar línea, deshacer (`F9`/`Ctrl+Z`), UTF-8 y aviso de cambios sin guardar.
+- 🔒 **Residente por defecto en sesiones SSH:**
+  - El paquete RPM instala `/etc/profile.d/zz-dockeretior.sh` para activar automáticamente el modo residente solo en sesiones SSH interactivas (nunca afecta a `scp`, `sftp`, `rsync` ni comandos `ssh host cmd`).
+  - Control por usuario con `dockeretior --ssh-enable` y `dockeretior --ssh-disable`.
 - 📡 **Daemon OpenTelemetry & Prometheus Headless (`:8080/metrics`, sin web UI):**
   - Unifica métricas de host (compatibles con [`node_exporter`](https://github.com/prometheus/node_exporter)), métricas de contenedores (compatibles con [`cAdvisor`](https://github.com/google/cadvisor)) y diagnósticos de AutoDoctor usando **OpenTelemetry**.
-  - Expone `/metrics` y `/healthz` en el mismo puerto `8080` de cAdvisor (sin HTML ni interfaz web), y admite envío push opcional por **OTLP HTTP** (`--otlp-endpoint`).
-  - Guía completa de integración, alertas y PromQL en [docs/PROMETHEUS.md](docs/PROMETHEUS.md).
-- 🎛️ **Menú Principal TUI con Control de Daemons (`systemctl`):**
-  - Al abrir `dockeretior` (o `dockereitor`) entras en un menú inicial con el estado en vivo del daemon OpenTelemetry y acciones rápidas: `start`, `stop`, `restart`, `enable`, `disable`, `install` unidad systemd, logs (`journalctl`) y vista previa de `/metrics`.
-  - Funciona tanto con `systemd` (sistema o `--user`) como con proceso en segundo plano (`~/.dockeretior/daemon.pid`).
+  - Expone `/metrics` y `/healthz` en `:8080` (sin HTML ni interfaz web), y admite push opcional por **OTLP HTTP** (`--otlp-endpoint`).
+  - Guía completa en [docs/PROMETHEUS.md](docs/PROMETHEUS.md).
 - 🐙 **Docker Compose Visual & Topología de Redes:**
-  - **Árbol Topológico en Terminal:** Representación jerárquica con conectores ASCII de niveles de infraestructura: *Ingress/Frontend* ──▶ *Lógica/APIs* ──▶ *Bases de Datos/Caché*.
-  - **Matriz de Enlaces:** Visualiza qué servicio depende de cuál (`depends_on`), puertos mapeados, volúmenes montados y redes internas.
-  - **Modo CLI (`--compose`):** Genera e imprime el diagrama topológico del stack Compose local en consola.
-- 📈 **Histórico Local & Detección de Deriva:**
-  - Base de datos ligera embebida (`~/.dockeretior/metrics_history.json`) para registrar evolución de métricas.
-  - Detecta fugas y anomalías: *"PostgreSQL aumentó un 35% de RAM respecto al histórico"* o picos repentinos de reinicios.
-- 🚨 **Sistema de Alertas Integrado (Slack / Discord / Telegram):**
-  - Notificaciones inmediatas ante incidentes críticos (Exit 137 OOM, loops de reinicios, discos >90%).
-  - Configurable en `~/.dockeretior/alerts.json` y verificable con `--test-alert`.
-- 🩺 **AutoDoctor (Diagnóstico Inteligente del Servidor):**
-  - **Health Score (0 - 100):** Indicador de salud global (`🟢 Excelente`, `🟡 Precaución`, `🔴 Crítico`) en la cabecera del panel.
-  - **Diagnóstico de Causa Raíz:** En lugar de solo mostrar errores, AutoDoctor cruza exit codes, inspección de contenedores, cgroups de memoria (Exit 137 OOM Killer), scripts faltantes (Exit 126/127), bucles continuos de reinicio y healthchecks fallidos.
-  - **Auditoría de Almacenamiento:** Detecta espacio ocupado en imágenes dangling/sin uso, volúmenes huérfanos y caché de construcción, permitiendo limpiar de forma segura imágenes dangling y caché con 1 tecla (<kbd>c</kbd>) sin borrar volúmenes.
-  - **Auditoría de Seguridad Rápida:** Detecta contenedores en modo privilegiado (`--privileged`), sockets montados (`/var/run/docker.sock`) y puertos de bases de datos sensibles (Postgres, MySQL, Redis, MongoDB) expuestos públicamente en `0.0.0.0`.
-  - **Top 3 Acciones Prioritarias:** Responde a la pregunta clave: *"¿Cuáles son los problemas que debo atender primero y exactamente cómo solucionarlos?"*.
-  - **Modo CLI Rápido (`--doctor`):** Ejecutable directamente en scripts o terminal remota sin abrir la interfaz interactiva.
-- 🖥️ **Panel Interactivo por Defecto:** Desde el menú principal (o directo con `dockeretior --containers`) se despliega el dashboard split-view con todos los contenedores en ejecución.
-- 📐 **Diseño en Pantalla Dividida (*Split View*):**
-  - **Margen Izquierdo:** Tabla interactiva de contenedores con indicadores de estado en color, nombres, imágenes, puertos e IDs.
-  - **Margen Derecho (Ventanas ASCII):** Paneles delimitados por caracteres ASCII / rayitas que muestran en tiempo real las métricas del contenedor seleccionado:
-    1. **Carga de CPU:** Porcentaje de uso, núcleos activos, barra de carga `[████░░░░]` y gráfico histórico de tendencia (*sparkline*).
-    2. **Carga de Memoria:** Memoria usada vs límite del host, porcentaje, barra gráfica, caché inactiva y pico máximo.
-    3. **Carga de Red (I/O):** Tráfico RX (entrante) y TX (saliente) con conteo de paquetes y flujo visual.
-    4. **Resto de Usos y Estado:** Disco Block I/O (lectura/escritura), PIDs de procesos en kernel, IP y red Docker, estado y tiempo activo (*uptime*).
-- ⌨️ **Banda de Menú Inferior (Teclas de Función F1 - F10):**
-  - **F1 Ayuda:** Ventana emergente con todos los atajos y funciones.
-  - **F2 Listar / Filtrar:** Alterna entre mostrar solo contenedores activos (*running*) o todos (activos, detenidos y pausados).
-  - **F3 Logs:** Visor de registros en vivo con refresco en caliente.
-  - **F4 Exec:** Abre una shell interactiva dentro del contenedor (`/bin/bash` o `/bin/sh`) y vuelve limpiamente al salir (`exit`).
-  - **F5 Restart:** Reinicia el contenedor seleccionado.
-  - **F6 Stop / Start:** Detiene o inicia el contenedor según su estado actual.
-  - **F7 Pausar / Reanudar:** Pausa o reanuda los procesos del contenedor.
-  - **F8 Borrar:** Cuadro de diálogo de confirmación para eliminar el contenedor, con soporte de borrado forzado (`f`).
-  - **F9 Inspect:** Inspección detallada en JSON formateado.
-  - **F10 Salir:** Cierra Dockeretior limpiamente y restaura tu terminal (en modo `--supervisor` vuelve a la shell; usa `Ctrl+Q` para cerrar también el supervisor).
-- ⚡ **Modo Supervisor PTY (*Hot-Toggle* opcional):** Disponible con la bandera `--supervisor` o `-s` para ejecutarse en segundo plano en sesiones SSH permanentes.
+  - Árbol topológico ASCII, matriz de dependencias `depends_on`, `up -d` / `down` y edición directa en **Notepad** con `F4`/`e`.
+- 🩺 **AutoDoctor + Histórico + Alertas:**
+  - Health Score `0-100`, detección de OOMKilled (Exit 137), puertos de BD expuestos, contenedores `--privileged`, limpieza segura (`c`), tendencias locales (`~/.dockeretior/metrics_history.json`) y alertas Slack/Discord/Telegram.
 
 ---
 
-## ⌨️ Tabla de Atajos de Teclado
+## ⌨️ Atajos de Teclado
 
-| Tecla de Función | Atajo Alternativo | Acción |
+### Activación del Supervisor Residente
+
+| Combinación | Notas |
+| :--- | :--- |
+| <kbd>Ctrl</kbd> + <kbd>\\</kbd> | Recomendada en Linux y macOS por SSH |
+| <kbd>F12</kbd> | Alternativa directa (en macOS puede requerir `Fn+F12`) |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Espacio</kbd> | Clásica estilo Borland SideKick (según terminal) |
+| <kbd>Ctrl</kbd> + <kbd>]</kbd> o <kbd>Ctrl</kbd> + <kbd>Espacio</kbd> | Triggers alternativos |
+| <kbd>Esc</kbd> / <kbd>F10</kbd> | Ocultar menú y volver a la shell |
+| <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Cerrar completamente el supervisor residente |
+
+### Menú Principal (estilo Borland SideKick)
+
+| Tecla | Atajo Alt. | Acción |
 | :--- | :--- | :--- |
-| <kbd>F1</kbd> | <kbd>?</kbd> o <kbd>1</kbd> | **Ayuda:** Ver ventana emergente con la guía de teclas |
-| <kbd>F2</kbd> | <kbd>f</kbd> o <kbd>2</kbd> | **Listar / Filtrar:** Alternar entre *Solo activos* y *Todos los contenedores* |
-| <kbd>F3</kbd> | <kbd>l</kbd> o <kbd>3</kbd> | **Logs:** Abrir visor de registros en vivo (con scroll) |
-| <kbd>F4</kbd> | <kbd>e</kbd> o <kbd>4</kbd> | **Exec:** Entrar al contenedor con terminal interactiva (`bash`/`sh`) |
-| <kbd>F5</kbd> | <kbd>r</kbd> o <kbd>5</kbd> | **Restart:** Reiniciar contenedor seleccionado |
-| <kbd>F6</kbd> | <kbd>s</kbd> o <kbd>6</kbd> | **Stop / Start:** Detener contenedor activo o iniciar contenedor detenido |
-| <kbd>F7</kbd> | <kbd>p</kbd> o <kbd>7</kbd> | **Pausar / Reanudar:** Pausar o reanudar procesos del contenedor |
-| <kbd>F8</kbd> | <kbd>x</kbd> o <kbd>8</kbd> | **Borrar:** Eliminar contenedor (con confirmación `y` o forzar con `f`) |
-| <kbd>F9</kbd> | <kbd>i</kbd> o <kbd>9</kbd> | **Inspect:** Inspeccionar configuración completa en JSON (con scroll) |
-| <kbd>F10</kbd> | <kbd>q</kbd>, <kbd>0</kbd> o <kbd>Esc</kbd> | **Salir / Ocultar:** Cerrar TUI (en `--supervisor` regresa a la shell) |
-| <kbd>Ctrl+Q</kbd> | <kbd>Ctrl+C</kbd> | **Salir completo:** Finalizar también el supervisor PTY |
-| <kbd>a</kbd> / <kbd>A</kbd> | | **AutoDoctor:** Diagnóstico de salud, causas raíz y recomendaciones |
-| <kbd>c</kbd> | | **Compose / Limpiar:** Compose en panel principal o limpieza segura en AutoDoctor |
-| <kbd>d</kbd> | | **Daemon Info:** Ver información del motor Docker |
-| <kbd>o</kbd> | | **Daemon OTel:** Consola del daemon OpenTelemetry/Prometheus (`:8080/metrics`) |
-| <kbd>m</kbd> | | **Menú Principal:** Volver al menú inicial y control rápido `systemctl` |
-| <kbd>t</kbd> / <kbd>Tab</kbd> | | **Topología:** Alternar mapa topológico visual y explorador en vista Compose |
-| <kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>k</kbd> / <kbd>j</kbd> | **Navegación:** Desplazar cursor o hacer scroll |
+| <kbd>F1</kbd> | <kbd>?</kbd> | Ayuda y atajos |
+| <kbd>F2</kbd> | <kbd>1</kbd> | Panel de Contenedores & Métricas |
+| <kbd>F3</kbd> | <kbd>2</kbd> / <kbd>n</kbd> | **Notepad** (editor de ficheros integrado) |
+| <kbd>F4</kbd> | <kbd>3</kbd> / <kbd>o</kbd> | Daemon OpenTelemetry (`:8080/metrics`) |
+| <kbd>F5</kbd> | <kbd>4</kbd> / <kbd>a</kbd> | AutoDoctor (diagnóstico inteligente) |
+| <kbd>F6</kbd> | <kbd>5</kbd> / <kbd>c</kbd> | Docker Compose & Topología |
+| <kbd>F7</kbd> | <kbd>6</kbd> / <kbd>d</kbd> | Información Docker Daemon & Host |
+| <kbd>F10</kbd> | <kbd>Esc</kbd> / <kbd>q</kbd> | Salir / Volver a la shell |
+| <kbd>s</kbd> / <kbd>r</kbd> / <kbd>e</kbd> / <kbd>i</kbd> | | Control rápido daemon OTel (Start/Stop, Restart, Enable, Install) |
+
+### Panel de Contenedores (`F2`)
+
+| Tecla | Atajo Alt. | Acción |
+| :--- | :--- | :--- |
+| <kbd>F1</kbd> | <kbd>?</kbd> / <kbd>1</kbd> | Ayuda |
+| <kbd>F2</kbd> | <kbd>f</kbd> / <kbd>2</kbd> | Filtro: *Solo activos* / *Todos* |
+| <kbd>F3</kbd> | <kbd>l</kbd> / <kbd>3</kbd> | Logs en vivo (con scroll) |
+| <kbd>F4</kbd> | <kbd>e</kbd> / <kbd>4</kbd> | Exec: shell interactiva (`bash`/`sh`) |
+| <kbd>F5</kbd> | <kbd>r</kbd> / <kbd>5</kbd> | Restart contenedor |
+| <kbd>F6</kbd> | <kbd>s</kbd> / <kbd>6</kbd> | Stop / Start contenedor |
+| <kbd>F7</kbd> | <kbd>p</kbd> / <kbd>7</kbd> | Pausar / Reanudar |
+| <kbd>F8</kbd> | <kbd>x</kbd> / <kbd>8</kbd> | Borrar contenedor (`y` confirmar, `f` forzar) |
+| <kbd>F9</kbd> | <kbd>i</kbd> / <kbd>9</kbd> | Inspect JSON (con scroll) |
+| <kbd>F10</kbd> | <kbd>q</kbd> / <kbd>Esc</kbd> | Salir / Volver a la shell |
+| <kbd>n</kbd> / <kbd>a</kbd> / <kbd>c</kbd> / <kbd>o</kbd> / <kbd>d</kbd> / <kbd>m</kbd> | | Notepad / AutoDoctor / Compose / Daemon OTel / Info / Menú |
+
+---
+
+## 📝 Editor Notepad Integrado
+
+Abre **Notepad** con `F3` desde el menú principal, `n` desde Contenedores, `F4`/`e` sobre cualquier archivo YAML en Compose, o directamente desde la terminal:
+
+```bash
+dockeretior --notepad
+dockeretior --notepad /etc/sysconfig/dockeretior
+```
+
+| Tecla | Atajo Alt. | Acción |
+| :--- | :--- | :--- |
+| <kbd>F1</kbd> | | Ayuda del editor |
+| <kbd>F2</kbd> | <kbd>Ctrl+S</kbd> | Guardar archivo |
+| <kbd>F3</kbd> | <kbd>Ctrl+O</kbd> | Abrir archivo (explorador Norton; <kbd>Tab</kbd> alterna ruta/lista) |
+| <kbd>F4</kbd> | | Nuevo documento vacío |
+| <kbd>F5</kbd> | <kbd>Ctrl+F</kbd> | Buscar texto (<kbd>Ctrl+N</kbd> repetir búsqueda) |
+| <kbd>F6</kbd> | | Guardar como... |
+| <kbd>F7</kbd> | <kbd>Ctrl+G</kbd> | Ir a número de línea |
+| <kbd>F8</kbd> | <kbd>Ctrl+Y</kbd> | Borrar línea actual (y copiarla al portapapeles) |
+| <kbd>F9</kbd> | <kbd>Ctrl+Z</kbd> | Deshacer último cambio (hasta 50 niveles) |
+| <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd> / <kbd>Ctrl+D</kbd> | | Copiar línea / Pegar / Duplicar línea |
+| <kbd>F10</kbd> | <kbd>Esc</kbd> | Salir (pregunta si hay cambios sin guardar) |
+
+> Dentro de Notepad, <kbd>Ctrl+C</kbd> copia la línea actual; usa <kbd>Ctrl+Q</kbd> si deseas cerrar por completo el supervisor.
 
 ---
 
 ## 🛠️ Requisitos
 
-- **Sistema Operativo:** Linux o macOS.
-- **Go:** Versión `1.26` o superior (para compilar desde código fuente; coincide con `go.mod`).
-- **Docker Engine:** Socket de Docker accesible (`/var/run/docker.sock`).
-- Permisos adecuados en el socket (`sudo usermod -aG docker $USER`).
+- **Sistema Operativo:** Linux (`x86_64` / `aarch64`, binarios estáticos sin dependencia de `GLIBC`) o macOS (Apple Silicon M1–M4 e Intel).
+- **Go:** Versión `1.26` o superior (para compilar desde código fuente).
+- **Docker Engine:** Socket accesible (`/var/run/docker.sock`, o Docker Desktop / OrbStack / Colima en macOS).
 
 ---
 
@@ -120,7 +144,7 @@ Al terminar o volver a pulsar la combinación, la pantalla vuelve de forma **100
 
 ### Opción 1: Fedora / RHEL / Rocky / AlmaLinux (`dnf install`)
 
-El paquete RPM incluye el alias `Provides: dockereitor` y el comando `/usr/bin/dockereitor`, además de la unidad `systemd` (`dockeretior.service`):
+El paquete RPM instala los binarios estáticos `dockeretior` y `dockereitor`, el servicio `systemd` (`dockeretior.service`) y el hook SSH automático (`/etc/profile.d/zz-dockeretior.sh`):
 
 ```bash
 sudo dnf config-manager --add-repo https://mario-ezquerro.github.io/dockeretior/rpm/dockeretior.repo
@@ -128,7 +152,11 @@ sudo dnf install dockereitor   # o: sudo dnf install dockeretior
 sudo systemctl enable --now dockeretior.service
 ```
 
-Ver configuración de Prometheus, alertas y OTLP en [docs/PROMETHEUS.md](docs/PROMETHEUS.md).
+Para actualizar desde una versión anterior:
+
+```bash
+sudo dnf clean all && sudo dnf upgrade dockereitor
+```
 
 ### Opción 2: macOS (Apple Silicon M1/M2/M3/M4 e Intel)
 
@@ -143,25 +171,22 @@ curl -fsSL https://raw.githubusercontent.com/mario-ezquerro/dockeretior/main/ins
 ```bash
 brew tap mario-ezquerro/dockeretior https://github.com/mario-ezquerro/dockeretior.git
 brew install dockeretior   # o: brew install dockereitor
-# Opcional: daemon OpenTelemetry (:8080/metrics) vía launchd
 brew services start dockeretior
 ```
-
-Detecta automáticamente **Docker Desktop**, **OrbStack**, **Colima** y `DOCKER_HOST`. Consulta [docs/PROMETHEUS.md](docs/PROMETHEUS.md) para ver las diferencias de métricas de host entre Linux y macOS.
 
 ### Opción 3: Binario precompilado manual (macOS M3 / Linux Intel)
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.4.1/dockeretior-darwin-arm64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.0/dockeretior-darwin-arm64.tar.gz
 tar -xzf dockeretior-darwin-arm64.tar.gz
 sudo install -m 755 dockeretior-darwin-arm64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 # En macOS, si Gatekeeper bloquea la ejecución:
 # sudo xattr -d com.apple.quarantine /usr/local/bin/dockeretior
 
-# Linux Intel (x86_64 / amd64)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.4.1/dockeretior-linux-amd64.tar.gz
+# Linux Intel (x86_64 / amd64 - estático sin GLIBC)
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.0/dockeretior-linux-amd64.tar.gz
 tar -xzf dockeretior-linux-amd64.tar.gz
 sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -170,96 +195,48 @@ sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 ### Opción 4: Compilar desde código fuente
 
 ```bash
-# 1. Clonar el repositorio
 git clone https://github.com/mario-ezquerro/dockeretior.git
 cd dockeretior
-
-# 2. Compilar binario
 make build
-
-# 3. Instalar en el sistema (/usr/local/bin)
 sudo make install
 ```
 
-### Opción 5: Vía `go install`
+---
 
-```bash
-go install github.com/mario-ezquerro/dockeretior/cmd/dockeretior@latest
-```
+## 🌐 Integración Automática por SSH
+
+1. **Instalación por RPM (`dnf install dockereitor`):**
+   Se instala `/etc/profile.d/zz-dockeretior.sh`. En cuanto reconectes por SSH de forma interactiva, Dockeretior arranca **residente automáticamente** en segundo plano y responde a `Ctrl+\`, `F12` o `Ctrl+Alt+Espacio`.
+   - No se ejecuta en `scp`, `sftp`, `rsync` ni comandos remotos no interactivos (`ssh host comando`).
+   - Desactivar para tu usuario: `dockeretior --ssh-disable` (o `export DOCKERETIOR_DISABLE=1`).
+   - Reactivar para tu usuario: `dockeretior --ssh-enable`.
+
+2. **Instalación manual o macOS:**
+   Ejecuta:
+   ```bash
+   dockeretior --ssh-enable
+   ```
+   Añade un bloque gestionado automáticamente a `~/.zprofile`, `~/.bash_profile` o `~/.bashrc`.
+
+3. **Abrir la interfaz directamente (sin lanzar otro supervisor):**
+   ```bash
+   dockeretior --tui          # Menú principal directo
+   dockeretior --containers   # Panel de contenedores directo
+   dockeretior --notepad      # Editor Notepad directo (o con ruta de archivo)
+   ```
 
 ---
 
-## 💻 Modo de Uso
-
-### 1. Menú Principal y Panel de Control (Por defecto)
-Simplemente escribe en tu terminal o sesión SSH:
+## 💻 Comandos CLI Útiles
 
 ```bash
-dockeretior      # o: dockereitor
-# O directo al panel de contenedores:
-dockeretior --containers
-```
-
-Desde el **Menú Principal** puedes controlar el **Daemon OpenTelemetry/Prometheus** (`start`/`stop`/`restart`/`enable`/`disable`/`install`), abrir el dashboard de contenedores, **AutoDoctor**, **Docker Compose** o ver la info del Docker Engine.
-
-### 2. Comandos CLI Directos (Sin entrar a la TUI)
-Dockeretior también funciona como una utilidad rápida de diagnóstico y automatización para scripts, cron o terminal:
-
-```bash
-# Diagnóstico de salud y recomendaciones del servidor
-dockeretior --doctor
-
-# Visualizar mapa topológico de dependencias del compose.yml actual
-dockeretior --compose
-
-# Probar envío de alertas a Webhook (Slack/Discord) o Telegram
-dockeretior --test-alert
-
-# Controlar el daemon OpenTelemetry/Prometheus (:8080/metrics)
-dockeretior --daemon-ctl status
-dockeretior --daemon-ctl enable
-dockeretior --daemon-ctl start
-dockeretior --daemon-ctl logs
-
-# Ejecutar el servidor OpenTelemetry/Prometheus en primer plano
+dockeretior --doctor                     # Auditoría AutoDoctor en consola
+dockeretior --compose                    # Topología ASCII del compose local
+dockeretior --test-alert                 # Probar Webhook / Telegram
+dockeretior --debug-keys                 # Ver los bytes exactos enviados por tu teclado
+dockeretior --daemon-ctl status          # Estado del daemon OpenTelemetry (:8080/metrics)
 dockeretior --daemon --metrics-addr :8080
 ```
-
-### 3. Modo Supervisor Latente en Segundo Plano (*Hot-Toggle*)
-Si deseas que Dockeretior permanezca invisible en segundo plano dentro de tu shell y se active únicamente al pulsar la combinación de teclas (`Ctrl+\` o `Ctrl+Alt+Espacio`):
-
-```bash
-dockeretior --supervisor
-```
-
----
-
-## 🌐 Integración Permanente por SSH
-
-Para que **Dockeretior** esté disponible como supervisor transparente en cada una de tus sesiones remotas SSH:
-
-Añade las siguientes líneas al final de tu archivo `~/.zprofile`, `~/.bash_profile` o `~/.bashrc`:
-
-```bash
-if [ -z "$DOCKERETIOR_ACTIVE" ] && [ -t 1 ]; then
-    export DOCKERETIOR_ACTIVE=1
-    exec /usr/local/bin/dockeretior --supervisor
-fi
-```
-
-Al conectar por SSH a tu servidor, tu shell funcionará con total normalidad y podrás abrir Dockeretior al instante con `Ctrl + \` o `Ctrl + Alt + Espacio`. También podrás ejecutar `dockeretior` en cualquier momento para abrir el panel directamente.
-
----
-
-## 🤝 Contribuciones
-
-Las contribuciones, issues y pull requests son bienvenidas. Si tienes ideas para nuevos atajos, métricas o integraciones, ¡abre un issue en GitHub!
-
-1. Haz un Fork del proyecto.
-2. Crea tu rama de características (`git checkout -b feat/nueva-funcionalidad`).
-3. Confirma tus cambios (`git commit -m 'feat: añadir soporte para métricas avanzadas'`).
-4. Haz push a la rama (`git push origin feat/nueva-funcionalidad`).
-5. Abre un Pull Request.
 
 ---
 

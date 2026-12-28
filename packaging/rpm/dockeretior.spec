@@ -1,7 +1,7 @@
 Name:           dockeretior
-Version:        1.4.1
+Version:        1.5.0
 Release:        1%{?dist}
-Summary:        Docker & Compose TUI with AutoDoctor and OpenTelemetry/Prometheus Exporter
+Summary:        Docker & Compose TUI (Norton/SideKick style) with Notepad, AutoDoctor and OpenTelemetry/Prometheus Exporter
 License:        MIT
 URL:            https://github.com/mario-ezquerro/dockeretior
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
@@ -14,11 +14,12 @@ BuildRequires:  systemd-rpm-macros
 Requires:       systemd
 
 %description
-Dockeretior (alias dockereitor) unifica en un único binario Go:
-- Un panel TUI interactivo para Docker y Docker Compose con AutoDoctor.
-- Un daemon OpenTelemetry/Prometheus sin web UI en el puerto de cAdvisor (:8080/metrics)
-  que exporta métricas de host (compatibles con node_exporter), de contenedores
-  (compatibles con cAdvisor) y diagnósticos AutoDoctor.
+Dockeretior (alias dockereitor) unifica en un único binario Go estático:
+- Supervisor PTY residente por defecto en sesiones SSH (/etc/profile.d/zz-dockeretior.sh).
+- Menú centrado estilo Borland SideKick con colores clásicos de Norton Commander y teclas F1-F10.
+- Editor de texto integrado Notepad (F1-F10, explorador de ficheros, búsqueda y deshacer).
+- Panel TUI para Docker y Docker Compose con AutoDoctor.
+- Daemon OpenTelemetry/Prometheus sin web UI en el puerto de cAdvisor (:8080/metrics).
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -31,6 +32,7 @@ install -D -m 0755 bin/%{name} %{buildroot}%{_bindir}/%{name}
 ln -s %{name} %{buildroot}%{_bindir}/dockereitor
 install -D -m 0644 packaging/systemd/dockeretior.service %{buildroot}%{_unitdir}/dockeretior.service
 install -D -m 0644 packaging/config/dockeretior.env %{buildroot}%{_sysconfdir}/sysconfig/dockeretior
+install -D -m 0644 packaging/profile/zz-dockeretior.sh %{buildroot}%{_sysconfdir}/profile.d/zz-dockeretior.sh
 install -D -m 0644 LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 0644 README.md %{buildroot}%{_docdir}/%{name}/README.md
 install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.md
@@ -51,8 +53,14 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %{_bindir}/dockereitor
 %{_unitdir}/dockeretior.service
 %config(noreplace) %{_sysconfdir}/sysconfig/dockeretior
+%config(noreplace) %{_sysconfdir}/profile.d/zz-dockeretior.sh
 
 %changelog
+* Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.5.0-1
+- Modo residente por defecto en sesiones SSH interactivas (/etc/profile.d/zz-dockeretior.sh)
+- Tema Norton Commander de 16 colores y menú principal centrado estilo Borland SideKick (F1-F10)
+- Editor de texto integrado Notepad con teclas de función F1-F10 y persistencia en supervisor
+
 * Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.4.1-1
 - Binarios Linux estáticos (CGO_ENABLED=0) sin dependencia de GLIBC_2.32/GLIBC_2.34
 

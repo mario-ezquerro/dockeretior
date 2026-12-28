@@ -33,6 +33,11 @@ contents:
     type: config|noreplace
     file_info:
       mode: 0644
+  - src: packaging/profile/zz-dockeretior.sh
+    dst: /etc/profile.d/zz-dockeretior.sh
+    type: config|noreplace
+    file_info:
+      mode: 0644
   - src: LICENSE
     dst: /usr/share/licenses/dockeretior/LICENSE
     file_info:

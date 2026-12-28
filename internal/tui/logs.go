@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 )
 
@@ -38,22 +37,32 @@ func renderLogsView(containerName string, logContent string, scroll int, width i
 		height = 24
 	}
 
-	header := padOrTruncate(SelectedRowStyle.Render(fmt.Sprintf("─── LOGS EN VIVO :: %s ───", containerName)), width)
-	footer := padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓/PgUp/PgDn: Scroll] [r: Refrescar] [q / Esc: Volver]"), width)
+	header := ncFillSpan(fmt.Sprintf(" LOGS EN VIVO :: %s ", containerName), width, ncTopBarStyle)
+	footer := RenderNCFunctionBar([]BottomBarItem{
+		{Key: "↑↓", Label: "Scroll"},
+		{Key: "PgUp/Dn", Label: "Página"},
+		{Key: "r", Label: "Refrescar"},
+		{Key: "Esc/q", Label: "Volver"},
+	}, width)
 
-	bodyHeight := height - 3 // header + blank + footer
-	if bodyHeight < 3 {
-		bodyHeight = 3
+	boxHeight := height - 2 // header + box + footer
+	if boxHeight < 5 {
+		boxHeight = 5
 	}
+	contentCap := boxHeight - 2
 
 	var logLines []string
 	if strings.TrimSpace(logContent) == "" {
-		logLines = []string{DimStyle.Render("(No se generaron logs aún)")}
+		logLines = []string{ncDimStyle.Render("(No se generaron logs aún)")}
 	} else {
-		logLines = strings.Split(logContent, "\n")
+		raw := strings.Split(logContent, "\n")
+		logLines = make([]string, len(raw))
+		for i, l := range raw {
+			logLines[i] = ncWhiteStyle.Render(l)
+		}
 	}
 
-	maxScroll := max(0, len(logLines)-bodyHeight)
+	maxScroll := max(0, len(logLines)-contentCap)
 	if scroll < 0 {
 		scroll = 0
 	}
@@ -61,20 +70,9 @@ func renderLogsView(containerName string, logContent string, scroll int, width i
 		scroll = maxScroll
 	}
 
-	end := min(len(logLines), scroll+bodyHeight)
+	end := min(len(logLines), scroll+contentCap)
 	visible := logLines[scroll:end]
 
-	lines := make([]string, 0, height)
-	lines = append(lines, header)
-	lines = append(lines, strings.Repeat(" ", width))
-
-	for _, l := range visible {
-		lines = append(lines, padOrTruncate(l, width))
-	}
-	for len(lines) < height-1 {
-		lines = append(lines, strings.Repeat(" ", width))
-	}
-	lines = append(lines, footer)
-
-	return strings.Join(lines[:height], "\n")
+	box := DrawDoubleBox("LOGS :: "+containerName, visible, width, boxHeight, NCYellow, NCBrightCyan, NCBlue)
+	return header + "\n" + box + "\n" + footer
 }

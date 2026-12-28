@@ -10,7 +10,7 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// renderAutoDoctorView renders the intelligent diagnostics screen with pinned header/footer and scrollable body.
+// renderAutoDoctorView renders the intelligent diagnostics screen in Norton Commander style.
 func renderAutoDoctorView(
 	report *autodoctor.HealthReport,
 	isAuditing bool,
@@ -26,119 +26,105 @@ func renderAutoDoctorView(
 		height = 24
 	}
 
-	// 1. Pinned Top Header Banner
-	headerLeft := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("#0F172A")).
-		Background(lipgloss.Color("#38BDF8")).
-		Padding(0, 1).
-		Render("🩺 AUTODOCTOR") +
-		lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#F8FAFC")).
-			Background(lipgloss.Color("#0284C7")).
-			Padding(0, 1).
-			Render("Diagnóstico Inteligente")
-
-	refreshBadge := DimStyle.Render("[r: Actualizar] [c: Limpiar] [Esc/q: Volver]")
-	pad := width - runewidth.StringWidth(stripANSI(headerLeft)) - runewidth.StringWidth(stripANSI(refreshBadge))
-	headerLine := headerLeft
-	if pad > 0 {
-		headerLine += strings.Repeat(" ", pad) + refreshBadge
+	// 1. Pinned Top Header Bar
+	topLeft := " AUTODOCTOR │ Diagnóstico Inteligente del Servidor"
+	topRight := "[r: Actualizar] [c: Limpiar] [Esc: Volver] "
+	padTop := width - runewidth.StringWidth(topLeft) - runewidth.StringWidth(topRight)
+	topText := topLeft
+	if padTop > 0 {
+		topText += makeSpaces(padTop) + topRight
 	} else {
-		headerLine += " " + refreshBadge
+		topText += " " + topRight
 	}
-	topLines := []string{padOrTruncate(headerLine, width), strings.Repeat(" ", width)}
+	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
-	// 2. Pinned Bottom Status / Navigation
+	// 2. Pinned Bottom Status + Function Bar
 	var bottomLines []string
 	if statusMsg != "" {
-		bottomLines = append(bottomLines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(SuccessColor).Render("⚡ "+statusMsg), width))
+		bottomLines = append(bottomLines, ncFillSpan(" ⚡ "+statusMsg, width, ncStatusBarStyle))
 	}
-	bottomLines = append(bottomLines, padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓/PgUp/PgDn: Scroll] [r: Actualizar] [c: Limpiar imágenes dangling/caché] [Esc/q: Volver]"), width))
+	bottomLines = append(bottomLines, RenderNCFunctionBar([]BottomBarItem{
+		{Key: "↑↓", Label: "Scroll"},
+		{Key: "r", Label: "Actualizar"},
+		{Key: "c", Label: "Limpiar"},
+		{Key: "Esc/q", Label: "Volver"},
+	}, width))
 
-	bodyHeight := height - len(topLines) - len(bottomLines)
-	if bodyHeight < 3 {
-		bodyHeight = 3
+	bodyHeight := height - 1 - len(bottomLines)
+	if bodyHeight < 5 {
+		bodyHeight = 5
+	}
+	contentCap := bodyHeight - 2
+	if contentCap < 1 {
+		contentCap = 1
 	}
 
 	// 3. Build scrollable body lines
 	var body []string
 	if isAuditing && report == nil {
-		body = append(body, padOrTruncate("  ⚡ Analizando contenedores, exit codes, memoria y volúmenes...", width))
+		body = append(body, ncYellowStyle.Render("  ⚡ Analizando contenedores, exit codes, memoria y volúmenes..."))
 	} else if report == nil {
-		body = append(body, padOrTruncate("  ⚠️ No hay informe de diagnóstico disponible. Pulsa [r] para auditar.", width))
+		body = append(body, ncWhiteStyle.Render("  No hay informe de diagnóstico disponible. Pulsa [r] para auditar."))
 	} else {
-		// Health Score Bar
-		scoreColor := lipgloss.Color("#10B981") // Green
+		scoreBg := NCGreen
+		scoreFg := NCBlack
 		if report.HealthScore < 65 {
-			scoreColor = lipgloss.Color("#EF4444") // Red
+			scoreBg = NCRedBg
+			scoreFg = NCWhite
 		} else if report.HealthScore < 85 {
-			scoreColor = lipgloss.Color("#F59E0B") // Yellow
+			scoreBg = NCYellow
+			scoreFg = NCBlack
 		}
-
-		scoreBadge := lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Background(scoreColor).
-			Padding(0, 2).
-			Render(fmt.Sprintf("%s SALUD DEL SERVIDOR: %d/100 (%s)", report.HealthBadge, report.HealthScore, report.HealthLabel))
-
-		timeStr := DimStyle.Render(fmt.Sprintf("Último escaneo: %s", report.GeneratedAt.Format("15:04:05")))
-		padScore := width - runewidth.StringWidth(stripANSI(scoreBadge)) - runewidth.StringWidth(stripANSI(timeStr))
+		scoreBadge := lipgloss.NewStyle().Bold(true).Foreground(scoreFg).Background(scoreBg).
+			Render(fmt.Sprintf(" SALUD DEL SERVIDOR: %d/100 (%s) ", report.HealthScore, report.HealthLabel))
+		timeStr := ncDimStyle.Render(fmt.Sprintf("Último escaneo: %s", report.GeneratedAt.Format("15:04:05")))
+		innerW := width - 4
+		padScore := innerW - visibleWidth(scoreBadge) - visibleWidth(timeStr)
 		scoreLine := scoreBadge
 		if padScore > 0 {
-			scoreLine += strings.Repeat(" ", padScore) + timeStr
+			scoreLine += lipgloss.NewStyle().Background(NCBlue).Render(makeSpaces(padScore)) + timeStr
 		} else {
-			scoreLine += " " + timeStr
+			scoreLine += ncPlainStyle.Render(" ") + timeStr
 		}
-		body = append(body, padOrTruncate(scoreLine, width))
-		body = append(body, "")
+		body = append(body, scoreLine)
+		body = append(body, ncDividerSentinel)
 
-		// Subsystems Status Grid
-		body = append(body, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#94A3B8")).Render("── ESTADO DE SUBSISTEMAS ──────────────────────────────────────────"), width))
+		// Subsystems Status
+		body = append(body, ncYellowStyle.Render("ESTADO DE SUBSISTEMAS"))
 		for _, sub := range report.Subsystems {
-			statusIcon := "🟢"
-			subColor := lipgloss.Color("#10B981")
+			statusIcon := "●"
+			subColor := NCGreen
 			if sub.Status == autodoctor.SeverityCritical {
-				statusIcon = "🔴"
-				subColor = lipgloss.Color("#EF4444")
+				statusIcon = "✖"
+				subColor = NCRed
 			} else if sub.Status == autodoctor.SeverityWarning {
-				statusIcon = "🟡"
-				subColor = lipgloss.Color("#F59E0B")
+				statusIcon = "▲"
+				subColor = NCYellow
 			}
-			nameBadge := lipgloss.NewStyle().Bold(true).Foreground(subColor).Render(fmt.Sprintf("%s %-15s", statusIcon, sub.Name))
-			subLine := fmt.Sprintf("  %s : %s", nameBadge, sub.Summary)
-			body = append(body, padOrTruncate(subLine, width))
+			nameBadge := lipgloss.NewStyle().Bold(true).Foreground(subColor).Background(NCBlue).Render(fmt.Sprintf("%s %-15s", statusIcon, sub.Name))
+			body = append(body, ncPlainStyle.Render("  ")+nameBadge+ncWhiteStyle.Render(" : "+sub.Summary))
 		}
 		body = append(body, "")
 
-		// Prioritized Actions (Top 3)
-		body = append(body, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8")).Render("── ACCIONES PRIORITARIAS RECOMENDADAS (TOP 3) ──────────────────────"), width))
+		// Top 3 Actions
+		body = append(body, ncYellowStyle.Render("ACCIONES PRIORITARIAS RECOMENDADAS (TOP 3)"))
 		if len(report.TopActions) == 0 {
-			body = append(body, padOrTruncate("  🎉 ¡Sin problemas detectados! El entorno Docker funciona de forma óptima.", width))
+			body = append(body, ncGreenStyle.Render("  ¡Sin problemas detectados! El entorno Docker funciona de forma óptima."))
 		} else {
 			for i, act := range report.TopActions {
-				badge := "🔴 CRÍTICO"
-				badgeColor := lipgloss.Color("#EF4444")
+				badge := "CRÍTICO"
+				badgeColor := NCRed
 				if act.Severity == autodoctor.SeverityWarning {
-					badge = "🟡 ALERTA"
-					badgeColor = lipgloss.Color("#F59E0B")
+					badge = "ALERTA"
+					badgeColor = NCYellow
 				} else if act.Severity == autodoctor.SeverityInfo {
-					badge = "ℹ️ INFO"
-					badgeColor = lipgloss.Color("#38BDF8")
+					badge = "INFO"
+					badgeColor = NCBrightCyan
 				}
-
-				tag := lipgloss.NewStyle().Bold(true).Foreground(badgeColor).Render(fmt.Sprintf("[%s]", badge))
-				actHeader := fmt.Sprintf(" %d. %s %s (%s)", i+1, tag, act.Title, act.Target)
-				body = append(body, padOrTruncate(actHeader, width))
-
-				cause := fmt.Sprintf("    ↳ Por qué: %s", act.RootCause)
-				body = append(body, padOrTruncate(DimStyle.Render(cause), width))
-
-				rec := fmt.Sprintf("    ↳ Solución: %s", act.Recommendation)
-				body = append(body, padOrTruncate(lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1")).Render(rec), width))
-
+				tag := lipgloss.NewStyle().Bold(true).Foreground(badgeColor).Background(NCBlue).Render(fmt.Sprintf("[%s]", badge))
+				body = append(body, ncWhiteStyle.Render(fmt.Sprintf(" %d. ", i+1))+tag+ncWhiteStyle.Render(fmt.Sprintf(" %s (%s)", act.Title, act.Target)))
+				body = append(body, ncDimStyle.Render(fmt.Sprintf("    ↳ Por qué: %s", act.RootCause)))
+				body = append(body, ncPlainStyle.Render(fmt.Sprintf("    ↳ Solución: %s", act.Recommendation)))
 				if i < len(report.TopActions)-1 {
 					body = append(body, "")
 				}
@@ -148,45 +134,45 @@ func renderAutoDoctorView(
 		// Historical Trends & Drift
 		if len(report.Trends) > 0 {
 			body = append(body, "")
-			body = append(body, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F59E0B")).Render("── DERIVA Y TENDENCIAS HISTÓRICAS ─────────────────────────────────"), width))
+			body = append(body, ncYellowStyle.Render("DERIVA Y TENDENCIAS HISTÓRICAS"))
 			for _, tr := range report.Trends {
-				icon := "📈"
+				marker := ncPlainStyle.Render("  ↗ ")
 				if tr.IsWarning {
-					icon = "⚠️"
+					marker = ncYellowStyle.Render("  ▲ ")
 				}
-				trendLine := fmt.Sprintf("  %s %s (%s): %s", icon, tr.Target, tr.Metric, tr.ChangeText)
-				body = append(body, padOrTruncate(trendLine, width))
+				body = append(body, marker+ncWhiteStyle.Render(fmt.Sprintf("%s (%s): %s", tr.Target, tr.Metric, tr.ChangeText)))
 			}
 		}
 
-		// Storage Summary callout if reclaimable > 0
+		// Storage Summary
 		if report.Storage.TotalReclaimableBytes > 0 {
 			body = append(body, "")
 			recStr := docker.FormatBytes(uint64(max(int64(0), report.Storage.TotalReclaimableBytes)))
-			callout := fmt.Sprintf(" 💡 ESPACIO RECUPERABLE: %s (dangling/caché/volúmenes). Pulsa [c] para limpiar imágenes dangling y caché.", recStr)
-			body = append(body, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#10B981")).Render(callout), width))
+			callout := fmt.Sprintf(" ESPACIO RECUPERABLE: %s (pulsa [c] para limpiar dangling/caché).", recStr)
+			body = append(body, ncGreenStyle.Render(callout))
 		}
 	}
 
-	maxScroll := max(0, len(body)-bodyHeight)
+	maxScroll := max(0, len(body)-contentCap)
 	if scroll < 0 {
 		scroll = 0
 	}
 	if scroll > maxScroll {
 		scroll = maxScroll
 	}
-	end := min(len(body), scroll+bodyHeight)
+	end := min(len(body), scroll+contentCap)
 	visibleBody := body[scroll:end]
 
+	box := DrawDoubleBox("AUTODOCTOR", visibleBody, width, bodyHeight, NCYellow, NCBrightCyan, NCBlue)
+
 	lines := make([]string, 0, height)
-	lines = append(lines, topLines...)
-	for _, b := range visibleBody {
-		lines = append(lines, padOrTruncate(b, width))
-	}
-	for len(lines) < height-len(bottomLines) {
-		lines = append(lines, strings.Repeat(" ", width))
-	}
+	lines = append(lines, headerLine)
+	lines = append(lines, strings.Split(box, "\n")...)
 	lines = append(lines, bottomLines...)
 
+	blank := ncFillSpan("", width, ncPlainStyle)
+	for len(lines) < height {
+		lines = append(lines, blank)
+	}
 	return strings.Join(lines[:height], "\n")
 }

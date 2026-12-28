@@ -23,6 +23,17 @@ func TestDrawASCIIBox(t *testing.T) {
 	}
 }
 
+func TestDrawDoubleBox(t *testing.T) {
+	lines := []string{"Opción 1", ncDividerSentinel, "Opción 2"}
+	box := DrawDoubleBox("SIDEKICK", lines, 42, 0, NCYellow, NCBrightCyan, NCBlue)
+
+	for _, tok := range []string{"╔", "╗", "╚", "╝", "║", "╟", "╢", "SIDEKICK", "Opción 1", "Opción 2"} {
+		if !strings.Contains(box, tok) {
+			t.Errorf("double box missing %q:\n%s", tok, box)
+		}
+	}
+}
+
 func TestRenderProgressBar(t *testing.T) {
 	bar0 := RenderProgressBar(0, 10)
 	if !strings.Contains(bar0, "░░░░░░░░░░") {

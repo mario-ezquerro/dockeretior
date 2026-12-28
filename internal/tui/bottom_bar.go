@@ -8,13 +8,60 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// BottomBarItem represents an action displayed in the bottom menu.
+// BottomBarItem represents an action displayed in the bottom function-key bar.
 type BottomBarItem struct {
 	Key   string
 	Label string
 }
 
-// RenderBottomBar formats the function keys menu bar at the bottom of the screen.
+// RenderNCFunctionBar formats the classic Norton Commander function-key strip (F1..F10):
+// yellow key number on black, black label on cyan, padded to exact width on black.
+func RenderNCFunctionBar(items []BottomBarItem, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	keyStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(NCYellow).
+		Background(NCBlack)
+
+	labelStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(NCBlack).
+		Background(NCCyan)
+
+	blackStyle := lipgloss.NewStyle().Background(NCBlack)
+
+	sep := " "
+	if width < 96 {
+		sep = ""
+	}
+	sepRendered := ""
+	if sep != "" {
+		sepRendered = blackStyle.Render(sep)
+	}
+
+	var renderedItems []string
+	curLen := 0
+	for _, item := range items {
+		btn := keyStyle.Render(item.Key) + labelStyle.Render(item.Label)
+		btnLen := runewidth.StringWidth(item.Key) + runewidth.StringWidth(item.Label)
+		needed := btnLen
+		if curLen > 0 {
+			needed += len(sep)
+		}
+		if curLen+needed > width && curLen > 0 {
+			break
+		}
+		renderedItems = append(renderedItems, btn)
+		curLen += needed
+	}
+
+	bar := strings.Join(renderedItems, sepRendered)
+	return padOrTruncateBg(bar, width, NCBlack)
+}
+
+// RenderBottomBar formats the function keys menu bar at the bottom of the containers dashboard.
 func RenderBottomBar(filterRunningOnly bool, isSelectedRunning bool, isSelectedPaused bool, width int) string {
 	f2Label := "Ver:Todos"
 	if !filterRunningOnly {
@@ -31,9 +78,7 @@ func RenderBottomBar(filterRunningOnly bool, isSelectedRunning bool, isSelectedP
 		f7Label = "Reanudar"
 	}
 
-	// For narrow terminals, use compact labels
-	isCompact := width < 110
-	if isCompact {
+	if width < 110 {
 		if f2Label == "Ver:Todos" {
 			f2Label = "Todos"
 		} else {
@@ -54,46 +99,15 @@ func RenderBottomBar(filterRunningOnly bool, isSelectedRunning bool, isSelectedP
 		{Key: "F10", Label: "Salir"},
 	}
 
-	padH := 1
-	if isCompact {
-		padH = 0
-	}
-
-	keyStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("#FFFFFF")).
-		Background(lipgloss.Color("#4F46E5")).
-		Padding(0, padH)
-
-	labelStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#E2E8F0")).
-		Background(lipgloss.Color("#1E293B")).
-		Padding(0, padH)
-
-	sep := " "
-	if width < 85 {
-		sep = ""
-	}
-
-	var renderedItems []string
-	curLen := 0
-	for _, item := range items {
-		btn := keyStyle.Render(item.Key) + labelStyle.Render(item.Label)
-		btnLen := runewidth.StringWidth(stripANSI(btn))
-		if curLen+btnLen+1 > width && curLen > 0 {
-			break
-		}
-		renderedItems = append(renderedItems, btn)
-		curLen += btnLen + len(sep)
-	}
-
-	return strings.Join(renderedItems, sep)
+	return RenderNCFunctionBar(items, width)
 }
 
-// RenderDeleteConfirmModal generates the confirmation dialog for F8 (Borrar).
+// RenderDeleteConfirmModal generates the DOS red confirmation dialog for F8 (Borrar).
 func RenderDeleteConfirmModal(containerName, containerID string, width int) string {
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#EF4444"))
-	highlightStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F59E0B"))
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(NCYellow).Background(NCRedBg)
+	highlightStyle := lipgloss.NewStyle().Bold(true).Foreground(NCYellow).Background(NCRedBg)
+	textStyle := lipgloss.NewStyle().Foreground(NCWhite).Background(NCRedBg)
+	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(NCBlack).Background(NCCyan)
 
 	shortID := containerID
 	if len(shortID) > 12 {
@@ -101,35 +115,46 @@ func RenderDeleteConfirmModal(containerName, containerID string, width int) stri
 	}
 
 	boxWidth := width
+	if boxWidth > 64 {
+		boxWidth = 64
+	}
 	if boxWidth < 40 {
 		boxWidth = 40
 	}
 
 	lines := []string{
-		titleStyle.Render("⚠️  CONFIRMAR ELIMINACIÓN DE CONTENEDOR"),
-		fmt.Sprintf("¿Eliminar %s (%s)?", highlightStyle.Render(containerName), shortID),
+		titleStyle.Render("CONFIRMAR ELIMINACIÓN DE CONTENEDOR"),
+		textStyle.Render("¿Eliminar ") + highlightStyle.Render(containerName) + textStyle.Render(fmt.Sprintf(" (%s)?", shortID)),
 		"",
-		" [y / Enter] Eliminar normal",
-		" [f]         Forzar (-f)",
-		" [n / Esc]   Cancelar",
+		textStyle.Render(" ") + keyStyle.Render("[y / Enter]") + textStyle.Render(" Eliminar normal"),
+		textStyle.Render(" ") + keyStyle.Render("[f]") + textStyle.Render("         Forzar (-f)"),
+		textStyle.Render(" ") + keyStyle.Render("[n / Esc]") + textStyle.Render("   Cancelar"),
 	}
 
-	return DrawASCIIBox("ELIMINAR CONTENEDOR", lines, boxWidth, 0, lipgloss.Color("#EF4444"), lipgloss.Color("#EF4444"))
+	return DrawDoubleBox("ELIMINAR CONTENEDOR", lines, boxWidth, 0, NCYellow, NCWhite, NCRedBg)
 }
 
-// RenderHelpModal generates the F1 overlay modal with keyboard shortcuts and functions.
+// RenderHelpModal generates the Norton Commander / SideKick F1 help overlay modal.
 func RenderHelpModal(width int) string {
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8"))
-	kStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#A5B4FC"))
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(NCYellow).Background(NCBlue)
+	kStyle := lipgloss.NewStyle().Bold(true).Foreground(NCYellow).Background(NCBlue)
+	dStyle := lipgloss.NewStyle().Foreground(NCWhite).Background(NCBlue)
+	secStyle := lipgloss.NewStyle().Bold(true).Foreground(NCBrightCyan).Background(NCBlue)
 
 	formatRow := func(keys, desc string) string {
-		padded := fmt.Sprintf("%-14s", keys)
-		return fmt.Sprintf(" %s : %s", kStyle.Render(padded), desc)
+		padded := fmt.Sprintf("%-15s", keys)
+		return dStyle.Render(" ") + kStyle.Render(padded) + dStyle.Render(" : "+desc)
 	}
 
 	lines := []string{
-		titleStyle.Render("⚓ DOCKERETIOR - ATAJOS DE TECLADO Y FUNCIONES"),
-		"",
+		titleStyle.Render("DOCKERETIOR v1.5 - ATAJOS ESTILO SIDEKICK / NORTON"),
+		ncDividerSentinel,
+		secStyle.Render(" Menú Principal (F1-F7) y Residente SSH:"),
+		formatRow("Ctrl+\\ / F12", "Mostrar u ocultar menú (o Ctrl+Alt+Espacio)"),
+		formatRow("F1..F7", "Ayuda, Contenedores, Notepad, Daemon, Doctor, Compose, Info"),
+		formatRow("Ctrl+Q", "Salir completamente del supervisor residente"),
+		ncDividerSentinel,
+		secStyle.Render(" Panel de Contenedores:"),
 		formatRow("F1 / ? / 1", "Muestra esta ayuda"),
 		formatRow("F2 / f / 2", "Alternar filtro: Solo en ejecución / Todos"),
 		formatRow("F3 / l / 3", "Ver logs en vivo (con scroll)"),
@@ -140,24 +165,18 @@ func RenderHelpModal(width int) string {
 		formatRow("F8 / x / 8", "Borrar contenedor (confirmar o forzar con f)"),
 		formatRow("F9 / i / 9", "Inspeccionar configuración JSON"),
 		formatRow("F10 / q / Esc", "Salir (en supervisor: volver a la shell)"),
-		formatRow("Ctrl+Q", "Salir completamente del supervisor"),
-		formatRow("a / A", "🩺 AutoDoctor: Diagnóstico inteligente y salud"),
-		formatRow("c / C", "Docker Compose / Limpiar espacio en AutoDoctor"),
-		formatRow("d / D", "Información del Docker Daemon"),
-		formatRow("o / O", "Daemon OpenTelemetry / Prometheus (:8080)"),
-		formatRow("m / M", "Volver al Menú Principal"),
-		formatRow("↑ / ↓ o k / j", "Navegar por la lista de contenedores"),
-		"",
-		DimStyle.Render("Pulsa [Esc] o [F1] para volver al panel."),
+		formatRow("n / a / c / o", "Notepad / AutoDoctor / Compose / Daemon OTel"),
+		ncDividerSentinel,
+		ncDimStyle.Render("Pulsa [Esc] o [F1] para cerrar esta ayuda."),
 	}
 
 	boxWidth := width
-	if boxWidth > 80 {
-		boxWidth = 80
+	if boxWidth > 76 {
+		boxWidth = 76
 	}
 	if boxWidth < 46 {
 		boxWidth = 46
 	}
 
-	return DrawASCIIBox("AYUDA Y ATAJOS", lines, boxWidth, 0, lipgloss.Color("#38BDF8"), lipgloss.Color("#6366F1"))
+	return DrawDoubleBox("AYUDA Y ATAJOS", lines, boxWidth, 0, NCYellow, NCBrightCyan, NCBlue)
 }

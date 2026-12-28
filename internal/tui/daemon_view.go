@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mattn/go-runewidth"
 )
@@ -26,29 +25,17 @@ func renderDaemonView(
 		height = 24
 	}
 
-	// 1. Pinned Header
-	headerLeft := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("#0F172A")).
-		Background(lipgloss.Color("#10B981")).
-		Padding(0, 1).
-		Render("📡 DAEMON OPENTELEMETRY") +
-		lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#F8FAFC")).
-			Background(lipgloss.Color("#047857")).
-			Padding(0, 1).
-			Render("Prometheus Exporter (sin web)")
-
-	navHint := DimStyle.Render("[f: Refrescar] [Esc/q: Volver]")
-	pad := width - runewidth.StringWidth(stripANSI(headerLeft)) - runewidth.StringWidth(stripANSI(navHint))
-	headerLine := headerLeft
-	if pad > 0 {
-		headerLine += strings.Repeat(" ", pad) + navHint
+	// 1. Top Norton Commander Bar
+	topLeft := " DAEMON OPENTELEMETRY │ Prometheus Exporter (:8080, sin web UI)"
+	topRight := "[f: Refrescar] [Esc: Volver] "
+	padTop := width - runewidth.StringWidth(topLeft) - runewidth.StringWidth(topRight)
+	topText := topLeft
+	if padTop > 0 {
+		topText += makeSpaces(padTop) + topRight
 	} else {
-		headerLine += " " + navHint
+		topText += " " + topRight
 	}
-	headerLine = padOrTruncate(headerLine, width)
+	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
 	// 2. Status Summary Card (6 lines)
 	activeStr := StatusStoppedStyle.Render("■ inactive")
@@ -58,10 +45,10 @@ func renderDaemonView(
 		activeStr = StatusPausedStyle.Render("▲ " + ds.ActiveState)
 	}
 	if busy {
-		activeStr = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8")).Render("⚡ ejecutando...")
+		activeStr = ncYellowStyle.Render("⚡ ejecutando...")
 	}
 
-	enabledStr := DimStyle.Render(ds.EnabledState)
+	enabledStr := ncDimStyle.Render(ds.EnabledState)
 	if ds.Enabled {
 		enabledStr = StatusRunningStyle.Render(ds.EnabledState)
 	}
@@ -81,27 +68,33 @@ func renderDaemonView(
 	}
 
 	cardLines := []string{
-		fmt.Sprintf("Backend : %-18s  Estado  : %s", string(ds.Backend), activeStr),
-		fmt.Sprintf("Arranque: %-18s  PID     : %s", enabledStr, pidStr),
-		fmt.Sprintf("Unidad  : %s (%s)", unitStr, installedLabel),
-		fmt.Sprintf("Endpoint: %s  Healthz : %s", ds.MetricsURL, healthCheckText(ds.HealthOK)),
+		ncWhiteStyle.Render(fmt.Sprintf("Backend : %-18s  Estado  : ", string(ds.Backend))) + activeStr,
+		ncWhiteStyle.Render("Arranque: ") + enabledStr + ncWhiteStyle.Render(fmt.Sprintf("    PID : %s", pidStr)),
+		ncPlainStyle.Render(fmt.Sprintf("Unidad  : %s (%s)", unitStr, installedLabel)),
+		ncPlainStyle.Render(fmt.Sprintf("Endpoint: %s  Healthz : ", ds.MetricsURL)) + healthCheckText(ds.HealthOK),
 	}
-	statusBox := DrawASCIIBox("ESTADO DEL SERVICIO", cardLines, width, 6, lipgloss.Color("#10B981"), lipgloss.Color("#10B981"))
+	statusBox := DrawDoubleBox("ESTADO DEL SERVICIO", cardLines, width, 6, NCYellow, NCBrightCyan, NCBlue)
 	statusBoxLines := strings.Split(statusBox, "\n")
 
-	// 3. Action bar
-	actionsLine := padOrTruncate(
-		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#A5B4FC")).Render(
-			" [s] Start  [x] Stop  [r] Restart  [e] Enable  [d] Disable  [i] Install  [u] Uninstall  [l] Logs/Metrics"),
-		width,
-	)
+	// 3. Action bar on NCBlue
+	actionsLine := ncFillSpan(" [s] Start  [x] Stop  [r] Restart  [e] Enable  [d] Disable  [i] Install  [u] Uninstall  [l] Logs/Metrics", width, ncYellowStyle)
 
-	// 4. Bottom footer + optional status message
+	// 4. Bottom status + Norton Commander function bar
 	var bottomLines []string
 	if statusMsg != "" {
-		bottomLines = append(bottomLines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(SuccessColor).Render("⚡ "+statusMsg), width))
+		bottomLines = append(bottomLines, ncFillSpan(" ⚡ "+statusMsg, width, ncStatusBarStyle))
 	}
-	bottomLines = append(bottomLines, padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓/PgUp/PgDn: Scroll] [Tab/l: Cambiar vista] [f: Refrescar] [Esc/q: Volver]"), width))
+	bottomLines = append(bottomLines, RenderNCFunctionBar([]BottomBarItem{
+		{Key: "s", Label: "Start"},
+		{Key: "x", Label: "Stop"},
+		{Key: "r", Label: "Restart"},
+		{Key: "e", Label: "Enable"},
+		{Key: "d", Label: "Disable"},
+		{Key: "i", Label: "Install"},
+		{Key: "l", Label: "Logs/Met"},
+		{Key: "f", Label: "Refresh"},
+		{Key: "Esc", Label: "Volver"},
+	}, width))
 
 	// 5. Scrollable body (Status/Logs vs Metrics Preview)
 	bodyTitle := "ESTADO / LOGS DEL DAEMON (journalctl / daemon.log)"
@@ -138,9 +131,12 @@ func renderDaemonView(
 		scroll = maxScroll
 	}
 	end := min(len(rawLines), scroll+contentCap)
-	visible := rawLines[scroll:end]
+	visible := make([]string, 0, end-scroll)
+	for _, rl := range rawLines[scroll:end] {
+		visible = append(visible, ncWhiteStyle.Render(rl))
+	}
 
-	bodyBox := DrawASCIIBox(bodyTitle, visible, width, bodyHeight, lipgloss.Color("#38BDF8"), PrimaryColor)
+	bodyBox := DrawDoubleBox(bodyTitle, visible, width, bodyHeight, NCYellow, NCBrightCyan, NCBlue)
 	bodyBoxLines := strings.Split(bodyBox, "\n")
 
 	lines := make([]string, 0, height)
@@ -150,8 +146,9 @@ func renderDaemonView(
 	lines = append(lines, bodyBoxLines...)
 	lines = append(lines, bottomLines...)
 
+	blank := ncFillSpan("", width, ncPlainStyle)
 	for len(lines) < height {
-		lines = append(lines, strings.Repeat(" ", width))
+		lines = append(lines, blank)
 	}
 	return strings.Join(lines[:height], "\n")
 }

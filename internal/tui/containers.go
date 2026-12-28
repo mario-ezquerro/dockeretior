@@ -12,7 +12,8 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// renderContainersDashboard renders the split-screen view: container list on the left and ASCII windows on the right.
+// renderContainersDashboard renders the Norton Commander split-screen view:
+// container list on the left and 4 metric panels on the right, all on NCBlue.
 func renderContainersDashboard(
 	containers []types.Container,
 	cursor int,
@@ -48,7 +49,7 @@ func renderContainersDashboard(
 		}
 	}
 
-	// 1. Header Line
+	// 1. Top Norton Commander Bar
 	runningCount := 0
 	stoppedCount := 0
 	for _, c := range containers {
@@ -59,54 +60,52 @@ func renderContainersDashboard(
 		}
 	}
 
-	filterBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#10B981")).Background(lipgloss.Color("#064E3B")).Render(" [ACTIVOS] ")
+	filterTag := "[ACTIVOS]"
 	if !filterRunningOnly {
-		filterBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F59E0B")).Background(lipgloss.Color("#78350F")).Render(" [TODOS] ")
+		filterTag = "[TODOS]"
 	}
-
-	headerLeft := HeaderTitleStyle.Render(" ⚓ DOCKERETIOR ") + filterBadge
 	countStr := fmt.Sprintf("%d activos", runningCount)
 	if !filterRunningOnly {
-		countStr = fmt.Sprintf("%d activos, %d detenidos", runningCount, stoppedCount)
+		countStr = fmt.Sprintf("%d activos, %d det.", runningCount, stoppedCount)
 	}
-
-	healthBadge := ""
+	healthPart := ""
 	if healthReport != nil {
-		healthBadge = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8")).Render(fmt.Sprintf("🩺 %s %d/100 [a:AutoDoctor] ", healthReport.HealthBadge, healthReport.HealthScore))
+		healthPart = fmt.Sprintf(" │ Salud %d/100 [a]", healthReport.HealthScore)
 	}
-
-	headerRight := healthBadge + DimStyle.Render(countStr) + " "
-
-	headerLine := headerLeft + headerRight
-	pad := width - runewidth.StringWidth(stripANSI(headerLeft)) - runewidth.StringWidth(stripANSI(headerRight))
-	if pad > 0 {
-		headerLine = headerLeft + strings.Repeat(" ", pad) + headerRight
+	topLeft := fmt.Sprintf(" DOCKERETIOR %s │ %s", filterTag, countStr)
+	topRight := fmt.Sprintf("[n:Notepad] [m:Menú]%s ", healthPart)
+	padTop := width - runewidth.StringWidth(topLeft) - runewidth.StringWidth(topRight)
+	topText := topLeft
+	if padTop > 0 {
+		topText += makeSpaces(padTop) + topRight
+	} else {
+		topText += " " + topRight
 	}
-	headerLine = padOrTruncate(headerLine, width)
+	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
 	isSelectedRun := isRunning(containers, cursor)
 	isSelectedPau := isPaused(containers, cursor)
-	bottomBar := padOrTruncate(RenderBottomBar(filterRunningOnly, isSelectedRun, isSelectedPau, width), width)
+	bottomBar := RenderBottomBar(filterRunningOnly, isSelectedRun, isSelectedPau, width)
 
-	// If Help Modal is open (bounded strictly to width and height)
+	// Centered Help Modal
 	if showHelp {
 		modal := RenderHelpModal(width)
-		return fitModalFrame(headerLine, modal, bottomBar, width, height)
+		return fitModalFrameBg(headerLine, modal, bottomBar, width, height, NCBlue)
 	}
 
-	// If Delete Confirmation is active (bounded strictly to width and height)
+	// Centered Delete Confirmation Modal (DOS Red)
 	if confirmDelete && len(containers) > 0 && cursor < len(containers) {
 		c := containers[cursor]
 		name := getContainerName(c)
-		modalWidth := max(40, width-6)
+		modalWidth := max(40, min(64, width-6))
 		deleteModal := RenderDeleteConfirmModal(name, c.ID, modalWidth)
-		return fitModalFrame(headerLine, deleteModal, bottomBar, width, height)
+		return fitModalFrameBg(headerLine, deleteModal, bottomBar, width, height, NCBlue)
 	}
 
 	// Calculate vertical budget
-	overhead := 2 // 1 line header + 1 line bottom bar
+	overhead := 2 // header + bottom bar
 	if statusMsg != "" {
-		overhead = 3 // + 1 line status
+		overhead = 3 // + status bar
 	}
 	availLines := height - overhead
 	if availLines < 12 {
@@ -117,74 +116,93 @@ func renderContainersDashboard(
 	rightPaneRaw := RenderRightPane(currentMetrics, rightWidth, availLines)
 	rightLines := strings.Split(rightPaneRaw, "\n")
 	for i, rl := range rightLines {
-		rightLines[i] = padOrTruncate(rl, rightWidth)
+		rightLines[i] = padOrTruncateBg(rl, rightWidth, NCBlue)
 	}
 
 	// 3. Left Pane: Table of Containers filling availLines exactly
 	leftLines := renderContainersTableLines(containers, cursor, leftWidth, availLines)
+	blankLeft := lipgloss.NewStyle().Background(NCBlue).Render(makeSpaces(leftWidth))
+	blankRight := lipgloss.NewStyle().Background(NCBlue).Render(makeSpaces(rightWidth))
+	sep := lipgloss.NewStyle().Foreground(NCBrightCyan).Background(NCBlue).Render("  ")
 
 	for len(leftLines) < availLines {
-		leftLines = append(leftLines, strings.Repeat(" ", leftWidth))
+		leftLines = append(leftLines, blankLeft)
 	}
 	if len(leftLines) > availLines {
 		leftLines = leftLines[:availLines]
 	}
 	for len(rightLines) < availLines {
-		rightLines = append(rightLines, strings.Repeat(" ", rightWidth))
+		rightLines = append(rightLines, blankRight)
 	}
 	if len(rightLines) > availLines {
 		rightLines = rightLines[:availLines]
 	}
 
-	// 4. Combine Left and Right Panes line-by-line
+	// 4. Combine Left and Right Panes line-by-line on NCBlue
 	splitLines := make([]string, 0, availLines)
 	for i := 0; i < availLines; i++ {
-		combined := leftLines[i] + "  " + rightLines[i]
-		splitLines = append(splitLines, padOrTruncate(combined, width))
+		combined := leftLines[i] + sep + rightLines[i]
+		splitLines = append(splitLines, padOrTruncateBg(combined, width, NCBlue))
 	}
 	splitView := strings.Join(splitLines, "\n")
 
-	// 5. Status / Message Line
+	// 5. Status Bar
 	statusLine := ""
 	if statusMsg != "" {
-		statusLine = padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(SuccessColor).Render("⚡ "+statusMsg), width) + "\n"
+		statusLine = ncFillSpan(" ⚡ "+statusMsg, width, ncStatusBarStyle) + "\n"
 	}
 
 	return headerLine + "\n" + splitView + "\n" + statusLine + bottomBar
 }
 
+// fitModalFrame centers a modal horizontally and vertically between header and bottomBar.
 func fitModalFrame(headerLine, modal, bottomBar string, width, height int) string {
+	return fitModalFrameBg(headerLine, modal, bottomBar, width, height, NCBlack)
+}
+
+// fitModalFrameBg centers a modal both horizontally and vertically on bg background.
+func fitModalFrameBg(headerLine, modal, bottomBar string, width, height int, bg lipgloss.Color) string {
 	bodyBudget := height - 2
 	if bodyBudget < 1 {
 		bodyBudget = 1
 	}
 
+	bgStyle := lipgloss.NewStyle().Background(bg)
+	blankRow := bgStyle.Render(makeSpaces(width))
+
 	modalLines := strings.Split(modal, "\n")
 	lines := make([]string, 0, height)
-	lines = append(lines, padOrTruncate(headerLine, width))
+	lines = append(lines, padOrTruncateBg(headerLine, width, NCCyan))
 
 	if len(modalLines) < bodyBudget {
 		topPad := (bodyBudget - len(modalLines)) / 2
 		for i := 0; i < topPad; i++ {
-			lines = append(lines, strings.Repeat(" ", width))
+			lines = append(lines, blankRow)
 		}
 	}
 	for _, ml := range modalLines {
 		if len(lines) >= height-1 {
 			break
 		}
-		lines = append(lines, padOrTruncate(ml, width))
+		visW := visibleWidth(ml)
+		leftPad := 0
+		if visW < width {
+			leftPad = (width - visW) / 2
+		}
+		centered := bgStyle.Render(makeSpaces(leftPad)) + ml
+		lines = append(lines, padOrTruncateBg(centered, width, bg))
 	}
 	for len(lines) < height-1 {
-		lines = append(lines, strings.Repeat(" ", width))
+		lines = append(lines, blankRow)
 	}
-	lines = append(lines, padOrTruncate(bottomBar, width))
+	lines = append(lines, padOrTruncateBg(bottomBar, width, NCBlack))
 
 	return strings.Join(lines[:height], "\n")
 }
 
 func renderContainersTableLines(containers []types.Container, cursor int, width int, targetLines int) []string {
 	var lines []string
+	bgSpace := lipgloss.NewStyle().Background(NCBlue)
 
 	// Column widths
 	colID := 12
@@ -208,14 +226,15 @@ func renderContainersTableLines(containers []types.Container, cursor int, width 
 		colStatus, "ESTADO",
 		colPorts, "PUERTOS",
 	)
-	lines = append(lines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#94A3B8")).Render(headerStr), width))
-	lines = append(lines, padOrTruncate(DimStyle.Render(strings.Repeat("─", width)), width))
+	lines = append(lines, ncFillSpan(headerStr, width, ncYellowStyle))
+	lines = append(lines, padOrTruncateBg(ncPlainStyle.Render(strings.Repeat("─", width)), width, NCBlue))
 
 	if len(containers) == 0 {
-		lines = append(lines, padOrTruncate("  "+DimStyle.Render("No hay contenedores en ejecución."), width))
-		lines = append(lines, padOrTruncate("  "+DimStyle.Render("Pulsa [F2] para ver todos."), width))
+		lines = append(lines, padOrTruncateBg(ncWhiteStyle.Render("  No hay contenedores en ejecución."), width, NCBlue))
+		lines = append(lines, padOrTruncateBg(ncDimStyle.Render("  Pulsa [F2] para ver todos."), width, NCBlue))
+		blank := bgSpace.Render(makeSpaces(width))
 		for len(lines) < targetLines {
-			lines = append(lines, strings.Repeat(" ", width))
+			lines = append(lines, blank)
 		}
 		return lines
 	}
@@ -245,21 +264,17 @@ func renderContainersTableLines(containers []types.Container, cursor int, width 
 		image := truncateString(c.Image, colImage)
 
 		stateLower := strings.ToLower(c.State)
-		var statusDot string
-		var statusColor lipgloss.Color
+		statusDot := "■"
+		statusColor := NCRed
 		if strings.HasPrefix(stateLower, "running") {
 			statusDot = "●"
-			statusColor = SuccessColor
+			statusColor = NCGreen
 		} else if strings.HasPrefix(stateLower, "paused") {
 			statusDot = "▲"
-			statusColor = WarningColor
-		} else {
-			statusDot = "■"
-			statusColor = DangerColor
+			statusColor = NCYellow
 		}
 
 		statusText := truncateString(c.Status, colStatus-3)
-		dotRendered := lipgloss.NewStyle().Foreground(statusColor).Render(statusDot) + " "
 
 		// Deduplicate published ports (IPv4 + IPv6 bindings)
 		var ports []string
@@ -279,25 +294,27 @@ func renderContainersTableLines(containers []types.Container, cursor int, width 
 		}
 		portsStr = truncateString(portsStr, colPorts)
 
-		row := fmt.Sprintf("%-*s %-*s %-*s %s%-*s %-*s",
-			colID, id,
-			colName, name,
-			colImage, image,
-			dotRendered, colStatus-2, statusText,
-			colPorts, portsStr,
-		)
-
 		if cursor == i {
-			prefix := SelectedRowStyle.Render("▶ ")
-			highlighted := lipgloss.NewStyle().Bold(true).Foreground(TextLight).Background(lipgloss.Color("#1E1B4B")).Render(row)
-			lines = append(lines, padOrTruncate(prefix+highlighted, width))
+			plainRow := fmt.Sprintf("▶ %-*s %-*s %-*s %s %-*s %-*s",
+				colID, id,
+				colName, name,
+				colImage, image,
+				statusDot, colStatus-2, statusText,
+				colPorts, portsStr,
+			)
+			lines = append(lines, ncFillSpan(plainRow, width, ncSelectedBarStyle))
 		} else {
-			lines = append(lines, padOrTruncate("  "+row, width))
+			dotRendered := lipgloss.NewStyle().Foreground(statusColor).Background(NCBlue).Render(statusDot)
+			row := ncWhiteStyle.Render(fmt.Sprintf("  %-*s %-*s %-*s ", colID, id, colName, name, colImage, image)) +
+				dotRendered +
+				ncPlainStyle.Render(fmt.Sprintf(" %-*s %-*s", colStatus-2, statusText, colPorts, portsStr))
+			lines = append(lines, padOrTruncateBg(row, width, NCBlue))
 		}
 	}
 
+	blank := bgSpace.Render(makeSpaces(width))
 	for len(lines) < targetLines {
-		lines = append(lines, strings.Repeat(" ", width))
+		lines = append(lines, blank)
 	}
 
 	return lines
@@ -320,6 +337,9 @@ func truncateString(s string, maxLen int) string {
 	}
 	if runewidth.StringWidth(s) <= maxLen {
 		return s
+	}
+	if maxLen <= 2 {
+		return strings.Repeat(".", maxLen)
 	}
 	var sb strings.Builder
 	cur := 0
@@ -377,8 +397,9 @@ func renderInspectView(jsonText string, scroll int, width int, height int) strin
 		height = 24
 	}
 
+	header := ncFillSpan(" INSPECCIÓN DETALLADA DEL CONTENEDOR (JSON) ", width, ncTopBarStyle)
 	allLines := strings.Split(jsonText, "\n")
-	boxHeight := height - 2 // box + footer line
+	boxHeight := height - 2 // header + box + footer
 	if boxHeight < 5 {
 		boxHeight = 5
 	}
@@ -391,9 +412,16 @@ func renderInspectView(jsonText string, scroll int, width int, height int) strin
 		scroll = maxScroll
 	}
 	end := min(len(allLines), scroll+contentCapacity)
-	visible := allLines[scroll:end]
+	visible := make([]string, 0, end-scroll)
+	for _, l := range allLines[scroll:end] {
+		visible = append(visible, ncWhiteStyle.Render(l))
+	}
 
-	box := DrawASCIIBox("INSPECCIÓN DETALLADA DEL CONTENEDOR (JSON)", visible, width, boxHeight, lipgloss.Color("#38BDF8"), PrimaryColor)
-	footer := padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓/PgUp/PgDn: Scroll] [Esc / q / Enter: Volver]"), width)
-	return box + "\n\n" + footer
+	box := DrawDoubleBox("INSPECT JSON", visible, width, boxHeight, NCYellow, NCBrightCyan, NCBlue)
+	footer := RenderNCFunctionBar([]BottomBarItem{
+		{Key: "↑↓", Label: "Scroll"},
+		{Key: "PgUp/Dn", Label: "Página"},
+		{Key: "Esc/q", Label: "Volver"},
+	}, width)
+	return header + "\n" + box + "\n" + footer
 }

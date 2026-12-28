@@ -85,3 +85,41 @@ func TestChanReaderConcurrent(t *testing.T) {
 		t.Errorf("got %q, want %q", string(got), "hello world")
 	}
 }
+
+func TestResolveRunMode(t *testing.T) {
+	cases := []struct {
+		name           string
+		sup, tuiF      bool
+		cont, np       bool
+		active, isTTY  bool
+		want           string
+	}{
+		{"default interactive TTY becomes resident supervisor", false, false, false, false, false, true, "supervisor"},
+		{"already active inside supervisor opens direct TUI", false, false, false, false, true, true, "tui"},
+		{"non-TTY falls back to tui", false, false, false, false, false, false, "tui"},
+		{"explicit --tui overrides default", false, true, false, false, false, true, "tui"},
+		{"explicit --containers opens direct tui", false, false, true, false, false, true, "tui"},
+		{"explicit --supervisor forces supervisor", true, false, false, false, true, false, "supervisor"},
+		{"explicit --notepad always opens notepad", true, true, true, true, true, true, "notepad"},
+	}
+	for _, tc := range cases {
+		got := resolveRunMode(tc.sup, tc.tuiF, tc.cont, tc.np, tc.active, tc.isTTY)
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStripSSHBlock(t *testing.T) {
+	in := "export PATH=$PATH:/bin\n" + sshBlockStart + "\nexec dockeretior\n" + sshBlockEnd + "\necho done\n"
+	out, changed := stripSSHBlock(in)
+	if !changed {
+		t.Fatalf("expected block to be stripped")
+	}
+	if out != "export PATH=$PATH:/bin\necho done\n" {
+		t.Fatalf("unexpected result: %q", out)
+	}
+	if _, again := stripSSHBlock(out); again {
+		t.Fatalf("expected second strip to be no-op")
+	}
+}

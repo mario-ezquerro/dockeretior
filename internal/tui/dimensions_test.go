@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/system"
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
@@ -104,6 +105,26 @@ func TestDimensionsFit(t *testing.T) {
 		Graph:    compose.BuildTopologyGraph(stack),
 	}
 
+	sysInfo := system.Info{
+		ServerVersion:     "27.0.0",
+		OperatingSystem:   "Rocky Linux 9",
+		KernelVersion:     "5.14.0",
+		Architecture:      "x86_64",
+		Containers:        3,
+		ContainersRunning: 2,
+		ContainersStopped: 1,
+		Images:            10,
+		Driver:            "overlay2",
+		NCPU:              4,
+		MemTotal:          8 << 30,
+	}
+
+	np := NewNotepad(t.TempDir())
+	np.lines = [][]rune{[]rune("linea 1 de prueba con texto bastante largo para comprobar el scroll horizontal en 80x24"), []rune("segunda línea con ñ y €")}
+	np.filePath = "/etc/docker/daemon.json"
+	np.dirty = true
+	np.lastSearch = "texto"
+
 	testSizes := []struct{ w, h int }{
 		{80, 24},
 		{90, 24},
@@ -119,7 +140,10 @@ func TestDimensionsFit(t *testing.T) {
 	longMetrics := strings.Repeat("container_cpu_usage_seconds_total{name=\"api\"} 42.5\n", 40)
 
 	for _, sz := range testSizes {
-		assertFitsBounds(t, "MainMenu", renderMainMenuView(0, ds, false, report, len(containers), nil, "Ready", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "MainMenu", renderMainMenuView(1, ds, false, report, len(containers), nil, "Ready", sz.w, sz.h), sz.w, sz.h)
+		hdr := ncFillSpan(" DOCKERETIOR ", sz.w, ncTopBarStyle)
+		ftr := RenderNCFunctionBar([]BottomBarItem{{Key: "Esc", Label: "Volver"}}, sz.w)
+		assertFitsBounds(t, "MainMenuHelp", fitModalFrameBg(hdr, RenderHelpModal(sz.w), ftr, sz.w, sz.h, NCBlack), sz.w, sz.h)
 		assertFitsBounds(t, "DaemonLogs", renderDaemonView(ds, false, 0, longLog, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "DaemonMetrics", renderDaemonView(ds, false, 1, longMetrics, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "Dashboard", renderContainersDashboard(containers, 0, metrics, report, false, "Status message", false, false, sz.w, sz.h), sz.w, sz.h)
@@ -130,5 +154,17 @@ func TestDimensionsFit(t *testing.T) {
 		assertFitsBounds(t, "ComposeTopology", renderComposeView("/srv/app", nil, proj, 0, true, "", "", sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "Logs", renderLogsView("web-frontend", longLog, 5, sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "Inspect", renderInspectView(longJSON, 5, sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "SystemInfo", renderSystemInfoView(sysInfo, sz.w, sz.h), sz.w, sz.h)
+
+		np.modal = npModalNone
+		assertFitsBounds(t, "Notepad", np.View(sz.w, sz.h), sz.w, sz.h)
+		np.openBrowserModal()
+		assertFitsBounds(t, "NotepadOpenModal", np.View(sz.w, sz.h), sz.w, sz.h)
+		np.openModalInput(npModalSaveAs, "/tmp/demo.txt")
+		assertFitsBounds(t, "NotepadSaveAsModal", np.View(sz.w, sz.h), sz.w, sz.h)
+		np.openModalInput(npModalSearch, "texto")
+		assertFitsBounds(t, "NotepadSearchModal", np.View(sz.w, sz.h), sz.w, sz.h)
+		np.modal = npModalConfirmDiscard
+		assertFitsBounds(t, "NotepadConfirmModal", np.View(sz.w, sz.h), sz.w, sz.h)
 	}
 }

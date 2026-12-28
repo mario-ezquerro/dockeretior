@@ -4,12 +4,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
 	"github.com/mattn/go-runewidth"
 )
 
-// renderComposeView renders the directory browser and the visual topology tree of Docker Compose.
+// renderComposeView renders the directory browser and visual topology tree in Norton Commander style.
 func renderComposeView(
 	currentDir string,
 	entries []compose.FileEntry,
@@ -28,142 +27,136 @@ func renderComposeView(
 		height = 24
 	}
 
-	var lines []string
-
 	// 1. Output modal from compose up/down
 	if outputText != "" {
-		lines = append(lines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8")).Render("── SALIDA DE DOCKER COMPOSE ─────────────────────────────────────"), width))
-		lines = append(lines, "")
-		for _, l := range strings.Split(outputText, "\n") {
-			lines = append(lines, padOrTruncate("  "+l, width))
-			if len(lines) >= height-3 {
-				break
-			}
+		header := ncFillSpan(" SALIDA DE DOCKER COMPOSE ", width, ncTopBarStyle)
+		boxH := height - 2
+		if boxH < 5 {
+			boxH = 5
 		}
-		lines = append(lines, "")
-		lines = append(lines, padOrTruncate(lipgloss.NewStyle().Foreground(MutedColor).Render("[q / Esc: Volver al visor Compose]"), width))
-		for len(lines) < height {
-			lines = append(lines, strings.Repeat(" ", width))
+		rawLines := strings.Split(outputText, "\n")
+		capLines := boxH - 2
+		if len(rawLines) > capLines {
+			rawLines = rawLines[:capLines]
 		}
-		return strings.Join(lines[:height], "\n")
+		styled := make([]string, 0, len(rawLines))
+		for _, l := range rawLines {
+			styled = append(styled, ncWhiteStyle.Render(l))
+		}
+		box := DrawDoubleBox("RESULTADO COMPOSE", styled, width, boxH, NCYellow, NCBrightCyan, NCBlue)
+		footer := RenderNCFunctionBar([]BottomBarItem{
+			{Key: "Esc/q", Label: "Volver"},
+		}, width)
+		return header + "\n" + box + "\n" + footer
 	}
 
 	// 2. Top Header Bar
-	headerTitle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("#0F172A")).
-		Background(lipgloss.Color("#818CF8")).
-		Padding(0, 1).
-		Render("🐙 DOCKER COMPOSE")
-
-	modeBadge := "[t: Ver Archivos]"
+	modeBadge := "[t: Archivos]"
 	if !showTopology || selectedProject == nil {
-		modeBadge = "[t: Ver Topología]"
+		modeBadge = "[t: Topología]"
 	}
-	navInfo := DimStyle.Render(fmt.Sprintf("%s [u: Up -d] [d: Down] [Esc/q: Volver]", modeBadge))
-
-	pad := width - runewidth.StringWidth(stripANSI(headerTitle)) - runewidth.StringWidth(stripANSI(navInfo))
-	topLine := headerTitle
-	if pad > 0 {
-		topLine += strings.Repeat(" ", pad) + navInfo
+	topLeft := " DOCKER COMPOSE"
+	topRight := fmt.Sprintf("%s [F4/e: Editar en Notepad] [u: Up -d] [d: Down] ", modeBadge)
+	padTop := width - runewidth.StringWidth(topLeft) - runewidth.StringWidth(topRight)
+	topText := topLeft
+	if padTop > 0 {
+		topText += makeSpaces(padTop) + topRight
 	} else {
-		topLine += " " + navInfo
+		topText += " " + topRight
 	}
-	lines = append(lines, padOrTruncate(topLine, width))
+	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
-	// Active directory indicator
-	dirLine := fmt.Sprintf(" %s %s", DimStyle.Render("Directorio:"), lipgloss.NewStyle().Foreground(lipgloss.Color("#38BDF8")).Render(currentDir))
-	lines = append(lines, padOrTruncate(dirLine, width))
-	lines = append(lines, "")
+	dirLine := ncFillSpan(" Directorio: "+currentDir, width, ncPlainStyle)
 
-	// 3. Main Body: Topology Graph or Directory Explorer
+	var bottomLines []string
+	if statusMsg != "" {
+		bottomLines = append(bottomLines, ncFillSpan(" ⚡ "+statusMsg, width, ncStatusBarStyle))
+	}
+	bottomLines = append(bottomLines, RenderNCFunctionBar([]BottomBarItem{
+		{Key: "Enter", Label: "Abrir"},
+		{Key: "F4/e", Label: "Editar"},
+		{Key: "t", Label: "Topología"},
+		{Key: "u", Label: "Up -d"},
+		{Key: "d", Label: "Down"},
+		{Key: "Esc/q", Label: "Volver"},
+	}, width))
+
+	boxHeight := height - 2 - len(bottomLines)
+	if boxHeight < 5 {
+		boxHeight = 5
+	}
+	innerCap := boxHeight - 2
+	innerW := width - 4
+
+	var bodyLines []string
+	boxTitle := "ARCHIVOS Y PROYECTOS COMPOSE"
+
 	if showTopology && selectedProject != nil && selectedProject.Stack != nil {
-		lines = append(lines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#A5B4FC")).Render(
-			fmt.Sprintf("── MAPA TOPOLÓGICO: %s (%d servicios) ──────────────", selectedProject.FileName, len(selectedProject.Stack.Services))), width))
-
-		asciiGraph := compose.RenderTopologyASCII(selectedProject.Stack, selectedProject.Graph, width)
+		boxTitle = fmt.Sprintf("MAPA TOPOLÓGICO: %s (%d servicios)", selectedProject.FileName, len(selectedProject.Stack.Services))
+		asciiGraph := compose.RenderTopologyASCII(selectedProject.Stack, selectedProject.Graph, innerW)
 		for _, gl := range strings.Split(asciiGraph, "\n") {
-			lines = append(lines, padOrTruncate(gl, width))
-			if len(lines) >= height-4 {
+			bodyLines = append(bodyLines, ncWhiteStyle.Render(gl))
+			if len(bodyLines) >= innerCap {
 				break
 			}
 		}
 	} else {
-		lines = append(lines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#94A3B8")).Render("── ARCHIVOS Y PROYECTOS COMPOSE ────────────────────────────────"), width))
-
 		if len(entries) == 0 {
-			lines = append(lines, padOrTruncate("  (No se encontraron subcarpetas ni archivos .yml / .yaml)", width))
+			bodyLines = append(bodyLines, ncDimStyle.Render("  (No se encontraron subcarpetas ni archivos .yml / .yaml)"))
 		}
-
-		maxEntries := height - 9
-		if maxEntries < 3 {
-			maxEntries = 3
+		maxEntries := innerCap
+		if selectedProject != nil && maxEntries > 3 {
+			maxEntries -= 2
 		}
-
 		startIdx := 0
 		if cursor >= maxEntries {
 			startIdx = cursor - maxEntries + 1
 		}
-		endIdx := startIdx + maxEntries
-		if endIdx > len(entries) {
-			endIdx = len(entries)
-		}
+		endIdx := min(len(entries), startIdx+maxEntries)
 
 		for i := startIdx; i < endIdx; i++ {
 			entry := entries[i]
-			prefix := "   "
-			if i == cursor {
-				prefix = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8")).Render(" ▶ ")
-			}
-
-			var namePart string
-			var metaPart string
-
+			meta := "(YAML)"
 			if entry.IsDir {
-				namePart = fmt.Sprintf("📁 %-32s", entry.Name)
-				metaPart = DimStyle.Render("[Carpeta]")
-			} else {
-				namePart = fmt.Sprintf("📄 %-32s", entry.Name)
-				if entry.IsCompose {
-					metaPart = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#10B981")).Render(
-						fmt.Sprintf("[%d servicios detectados - Pulsa Enter]", entry.ServiceCount))
-				} else {
-					metaPart = DimStyle.Render("(YAML)")
-				}
+				meta = "[DIR]"
+			} else if entry.IsCompose {
+				meta = fmt.Sprintf("[%d svc - Enter]", entry.ServiceCount)
 			}
-
-			rowStr := prefix + namePart + " " + metaPart
+			nameCol := max(16, innerW-len(meta)-6)
+			prefix := "  "
 			if i == cursor {
-				rowStr = lipgloss.NewStyle().Background(lipgloss.Color("#1E293B")).Render(padOrTruncate(rowStr, width-2))
+				prefix = "▶ "
 			}
-			lines = append(lines, padOrTruncate(rowStr, width))
+			rowText := fmt.Sprintf("%s%-*s %s", prefix, nameCol, truncateString(entry.Name, nameCol), meta)
+			if i == cursor {
+				bodyLines = append(bodyLines, ncFillSpan(rowText, innerW, ncSelectedBarStyle))
+			} else if entry.IsDir {
+				bodyLines = append(bodyLines, ncFillSpan(rowText, innerW, ncYellowStyle))
+			} else if entry.IsCompose {
+				bodyLines = append(bodyLines, ncFillSpan(rowText, innerW, ncGreenStyle))
+			} else {
+				bodyLines = append(bodyLines, ncFillSpan(rowText, innerW, ncWhiteStyle))
+			}
 		}
 
-		// Show summary of selected project if any
 		if selectedProject != nil {
-			lines = append(lines, "")
-			lines = append(lines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#10B981")).Render(
-				fmt.Sprintf(" ✔ Proyecto cargado: %s (%d servicios). Pulsa [t] para ver topología.", selectedProject.FileName, len(selectedProject.Services))), width))
+			bodyLines = append(bodyLines, ncDividerSentinel)
+			bodyLines = append(bodyLines, ncGreenStyle.Render(
+				fmt.Sprintf("Proyecto cargado: %s (%d servicios) - [t] Topología, [F4/e] Editar en Notepad", selectedProject.FileName, len(selectedProject.Services))))
 		}
 	}
 
-	// 4. Status message
-	if statusMsg != "" {
-		lines = append(lines, "")
-		lines = append(lines, padOrTruncate(lipgloss.NewStyle().Bold(true).Foreground(SuccessColor).Render("⚡ "+statusMsg), width))
-	}
+	box := DrawDoubleBox(boxTitle, bodyLines, width, boxHeight, NCYellow, NCBrightCyan, NCBlue)
 
-	// 5. Bottom Instructions Bar
-	botBar := lipgloss.NewStyle().Foreground(MutedColor).Render("[↑/↓: Mover] [Enter: Cargar/Entrar] [t: Topología visual] [u: Up -d] [d: Down] [q: Menú]")
-	lines = append(lines, padOrTruncate(botBar, width))
+	lines := make([]string, 0, height)
+	lines = append(lines, headerLine)
+	lines = append(lines, dirLine)
+	lines = append(lines, strings.Split(box, "\n")...)
+	lines = append(lines, bottomLines...)
 
-	// Ensure exact height
+	blank := ncFillSpan("", width, ncPlainStyle)
 	for len(lines) < height {
-		lines = append(lines, strings.Repeat(" ", width))
+		lines = append(lines, blank)
 	}
-	if len(lines) > height {
-		lines = lines[:height]
-	}
-
-	return strings.Join(lines, "\n")
+	return strings.Join(lines[:height], "\n")
 }

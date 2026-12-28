@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -13,6 +14,10 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 )
+
+func writeTestFile(path, content string) error {
+	return os.WriteFile(path, []byte(content), 0644)
+}
 
 type stubDockerAPI struct {
 	containers []types.Container
@@ -152,9 +157,21 @@ func TestMainMenuAndDaemonActions(t *testing.T) {
 		t.Fatalf("expected initial state viewMenu, got %d", m.state)
 	}
 
-	// Start daemon from main menu with 's'
-	u, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	// Open Help modal from main menu with F1
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyF1})
 	got := u.(AppModel)
+	if !got.showHelp {
+		t.Fatalf("expected F1 in main menu to open Help modal")
+	}
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.showHelp {
+		t.Fatalf("expected Esc to close Help modal")
+	}
+
+	// Start daemon from main menu with 's'
+	u, cmd := got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	got = u.(AppModel)
 	if cmd == nil {
 		t.Fatalf("expected daemon start cmd")
 	}
@@ -175,11 +192,11 @@ func TestMainMenuAndDaemonActions(t *testing.T) {
 		t.Errorf("expected daemon enabled after 'e'")
 	}
 
-	// Open daemon console with '2'
-	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	// Open daemon console with F4 (SideKick item 3)
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyF4})
 	got = u.(AppModel)
 	if got.state != viewDaemon {
-		t.Fatalf("expected viewDaemon on '2', got %d", got.state)
+		t.Fatalf("expected viewDaemon on F4, got %d", got.state)
 	}
 
 	// Switch to metrics preview tab with 'l'
@@ -202,11 +219,23 @@ func TestMainMenuAndDaemonActions(t *testing.T) {
 		t.Errorf("expected Esc from viewDaemon to return to viewMenu, got %d", got.state)
 	}
 
-	// '1' enters containers dashboard; 'm' goes back to viewMenu
-	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	// F3 opens Notepad; Esc returns to viewMenu
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyF3})
+	got = u.(AppModel)
+	if got.state != viewNotepad {
+		t.Fatalf("expected F3 to open viewNotepad, got %d", got.state)
+	}
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.state != viewMenu {
+		t.Errorf("expected Esc from clean Notepad to return to viewMenu, got %d", got.state)
+	}
+
+	// F2 enters containers dashboard; 'm' goes back to viewMenu
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyF2})
 	got = u.(AppModel)
 	if got.state != viewContainers {
-		t.Errorf("expected '1' to open viewContainers, got %d", got.state)
+		t.Errorf("expected F2 to open viewContainers, got %d", got.state)
 	}
 	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
 	got = u.(AppModel)
@@ -342,5 +371,65 @@ func TestSystemInfoAndScrollViews(t *testing.T) {
 	got = u.(AppModel)
 	if cmd != nil || !strings.Contains(got.statusMsg, "Modo supervisor") {
 		t.Errorf("expected supervisor warning on F4, got cmd=%v msg=%q", cmd, got.statusMsg)
+	}
+}
+
+func TestComposeOpensNotepadAndSupervisorPreservesBuffer(t *testing.T) {
+	dir := t.TempDir()
+	composePath := dir + "/docker-compose.yml"
+	yamlContent := "services:\n  web:\n    image: nginx:alpine\n"
+	if err := writeTestFile(composePath, yamlContent); err != nil {
+		t.Fatalf("write compose: %v", err)
+	}
+
+	stub := &stubDockerAPI{}
+	m := NewAppWithOptions(stub, dir, AppOptions{
+		SupervisorMode:    true,
+		DisableAutoAlerts: true,
+	})
+	m.width = 100
+	m.height = 30
+
+	// Enter Compose via F6
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyF6})
+	got := u.(AppModel)
+	if got.state != viewCompose {
+		t.Fatalf("expected viewCompose on F6, got %d", got.state)
+	}
+	got.showTopology = false
+	for i, e := range got.composeEntries {
+		if e.Path == composePath {
+			got.composeCursor = i
+			break
+		}
+	}
+
+	// Open highlighted YAML in Notepad with F4
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyF4})
+	got = u.(AppModel)
+	if got.state != viewNotepad {
+		t.Fatalf("expected viewNotepad on F4 from Compose, got %d", got.state)
+	}
+	if got.Notepad().FilePath() != composePath {
+		t.Fatalf("expected Notepad to open %s, got %s", composePath, got.Notepad().FilePath())
+	}
+
+	// Edit buffer and pass SharedNotepad into a fresh AppModel (simulating supervisor hot-toggle)
+	sendRunes(got.Notepad(), "# nota")
+	shared := got.Notepad()
+	m2 := NewAppWithOptions(stub, dir, AppOptions{
+		SupervisorMode:    true,
+		SharedNotepad:     shared,
+		DisableAutoAlerts: true,
+	})
+	if m2.Notepad() != shared || !strings.HasPrefix(m2.Notepad().Content(), "# nota") {
+		t.Fatalf("expected SharedNotepad state to be preserved across supervisor toggle")
+	}
+
+	// Ctrl+Q quits even from Notepad
+	u, cmd := got.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	got = u.(AppModel)
+	if cmd == nil || !got.ShouldExitSupervisor() {
+		t.Fatalf("expected Ctrl+Q inside Notepad to request full supervisor exit")
 	}
 }

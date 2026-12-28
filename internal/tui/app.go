@@ -30,6 +30,7 @@ const (
 	viewInspect
 	viewAutoDoctor
 	viewDaemon
+	viewNotepad
 )
 
 type tickMsg time.Time
@@ -105,62 +106,72 @@ type daemonPreviewMsg struct {
 	err  error
 }
 
-// AppOptions configures initial view, supervisor mode, and injectable controllers.
+// AppOptions configures initial view, supervisor mode, Notepad state, and injectable controllers.
 type AppOptions struct {
 	SupervisorMode    bool
 	StartInContainers bool
+	StartInNotepad    bool
+	NotepadFile       string
+	SharedNotepad     *NotepadModel
 	DaemonController  daemon.Controller
 	DisableAutoAlerts bool
 }
 
 // AppModel is the root Bubble Tea model.
 type AppModel struct {
-	cli               docker.API
-	daemonCtl         daemon.Controller
-	daemonStatus      daemon.Status
-	daemonBusy        bool
-	daemonTab         int // 0=status/logs, 1=/metrics preview
-	daemonPreview     string
-	daemonScroll      int
-	state             viewState
-	prevState         viewState
-	menuCursor        int
-	tickCount         int
-	supervisorMode    bool
-	cursor            int
-	composeCursor     int
-	doctorScroll      int
-	logScroll         int
-	inspectScroll     int
-	containers        []types.Container
-	filterRunningOnly bool
-	currentMetrics    *docker.ContainerMetrics
-	healthReport      *autodoctor.HealthReport
-	isAuditing        bool
-	isComposeRunning  bool
-	currentDir        string
-	composeEntries    []compose.FileEntry
-	selectedProj      *compose.ComposeProject
-	showTopology      bool
-	activeLogName     string
-	activeLogID       string
-	activeLogText     string
-	inspectingJSON    string
-	composeOutput     string
-	sysInfo           system.Info
-	statusMsg         string
-	confirmDelete     bool
-	showHelp          bool
-	fullExitRequested bool
-	disableAutoAlerts bool
-	err               error
-	width             int
-	height            int
+	cli                docker.API
+	daemonCtl          daemon.Controller
+	daemonStatus       daemon.Status
+	daemonBusy         bool
+	daemonTab          int // 0=status/logs, 1=/metrics preview
+	daemonPreview      string
+	daemonScroll       int
+	state              viewState
+	prevState          viewState
+	menuCursor         int
+	tickCount          int
+	supervisorMode     bool
+	cursor             int
+	composeCursor      int
+	doctorScroll       int
+	logScroll          int
+	inspectScroll      int
+	containers         []types.Container
+	filterRunningOnly  bool
+	currentMetrics     *docker.ContainerMetrics
+	healthReport       *autodoctor.HealthReport
+	isAuditing         bool
+	isComposeRunning   bool
+	currentDir         string
+	composeEntries     []compose.FileEntry
+	selectedProj       *compose.ComposeProject
+	showTopology       bool
+	activeLogName      string
+	activeLogID        string
+	activeLogText      string
+	inspectingJSON     string
+	composeOutput      string
+	sysInfo            system.Info
+	statusMsg          string
+	confirmDelete      bool
+	showHelp           bool
+	fullExitRequested  bool
+	disableAutoAlerts  bool
+	notepad            *NotepadModel
+	exitOnNotepadClose bool
+	err                error
+	width              int
+	height             int
 }
 
 // ShouldExitSupervisor returns true if the user requested a full termination of the supervisor.
 func (m AppModel) ShouldExitSupervisor() bool {
 	return m.fullExitRequested
+}
+
+// Notepad returns the active Notepad buffer pointer so supervisors can preserve it across toggles.
+func (m AppModel) Notepad() *NotepadModel {
+	return m.notepad
 }
 
 // NewApp creates a new AppModel opening on the first-level main menu.
@@ -198,24 +209,43 @@ func NewAppWithOptions(cli docker.API, initialDir string, opts AppOptions) AppMo
 	}
 
 	initialState := viewMenu
+	exitOnNotepadClose := false
 	if opts.StartInContainers {
 		initialState = viewContainers
+	} else if opts.StartInNotepad {
+		initialState = viewNotepad
+		exitOnNotepadClose = true
+	}
+
+	np := opts.SharedNotepad
+	if np == nil {
+		np = NewNotepad(initialDir)
+	} else {
+		np.SetBaseDir(initialDir)
+	}
+	if opts.NotepadFile != "" {
+		if err := np.OpenFile(opts.NotepadFile); err != nil {
+			np.statusMsg = fmt.Sprintf("❌ Error abriendo %s: %v", opts.NotepadFile, err)
+		}
 	}
 
 	m := AppModel{
-		cli:               cli,
-		daemonCtl:         ctl,
-		state:             initialState,
-		prevState:         viewMenu,
-		supervisorMode:    opts.SupervisorMode,
-		disableAutoAlerts: opts.DisableAutoAlerts,
-		filterRunningOnly: true,
-		cursor:            0,
-		composeCursor:     0,
-		currentDir:        initialDir,
-		composeEntries:    entries,
-		width:             w,
-		height:            h,
+		cli:                cli,
+		daemonCtl:          ctl,
+		state:              initialState,
+		prevState:          viewMenu,
+		menuCursor:         1, // Pre-select F2 Contenedores & Métricas
+		supervisorMode:     opts.SupervisorMode,
+		disableAutoAlerts:  opts.DisableAutoAlerts,
+		filterRunningOnly:  true,
+		cursor:             0,
+		composeCursor:      0,
+		currentDir:         initialDir,
+		composeEntries:     entries,
+		notepad:            np,
+		exitOnNotepadClose: exitOnNotepadClose,
+		width:              w,
+		height:             h,
 	}
 
 	for _, e := range entries {
@@ -608,8 +638,28 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refreshContainersCmd()
 
 	case tea.KeyMsg:
-		// Universal full exit
-		if msg.Type == tea.KeyCtrlC || msg.Type == tea.KeyCtrlQ || strings.ToLower(msg.String()) == "ctrl+q" {
+		// Universal full exit (Ctrl+C is reserved for copy-line inside Notepad)
+		if msg.Type == tea.KeyCtrlQ || strings.ToLower(msg.String()) == "ctrl+q" {
+			m.fullExitRequested = true
+			return m, tea.Quit
+		}
+		if m.state == viewNotepad {
+			bodyH := max(5, m.height-5)
+			if m.notepad != nil && m.notepad.Update(msg, bodyH) {
+				if m.exitOnNotepadClose {
+					m.fullExitRequested = !m.supervisorMode
+					return m, tea.Quit
+				}
+				if m.prevState == viewCompose && m.selectedProj != nil && m.notepad.FilePath() == m.selectedProj.FilePath {
+					if proj, err := compose.ParseComposeFile(m.selectedProj.FilePath); err == nil {
+						m.selectedProj = proj
+					}
+				}
+				m.backFromSubView()
+			}
+			return m, nil
+		}
+		if msg.Type == tea.KeyCtrlC {
 			m.fullExitRequested = true
 			return m, tea.Quit
 		}
@@ -800,6 +850,27 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.isComposeRunning = true
 				m.statusMsg = fmt.Sprintf("⚡ Ejecutando docker compose down (%s)...", m.selectedProj.FileName)
 				return m, m.runComposeCmd(m.selectedProj.FilePath, "down")
+			}
+			if msg.Type == tea.KeyF4 || key == "f4" || key == "e" {
+				targetPath := ""
+				if !m.showTopology && len(m.composeEntries) > 0 && m.composeCursor < len(m.composeEntries) && !m.composeEntries[m.composeCursor].IsDir {
+					targetPath = m.composeEntries[m.composeCursor].Path
+				} else if m.selectedProj != nil && m.selectedProj.FilePath != "" {
+					targetPath = m.selectedProj.FilePath
+				} else if len(m.composeEntries) > 0 && m.composeCursor < len(m.composeEntries) && !m.composeEntries[m.composeCursor].IsDir {
+					targetPath = m.composeEntries[m.composeCursor].Path
+				}
+				if targetPath != "" && m.notepad != nil {
+					if err := m.notepad.OpenFile(targetPath); err != nil {
+						m.statusMsg = fmt.Sprintf("❌ Error abriendo en Notepad: %v", err)
+						return m, nil
+					}
+					m.prevState = viewCompose
+					m.state = viewNotepad
+					return m, nil
+				}
+				m.statusMsg = "Selecciona un archivo YAML para editar con [F4/e]."
+				return m, nil
 			}
 			if (key == "up" || key == "k") && m.composeCursor > 0 {
 				m.composeCursor--
@@ -1015,6 +1086,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.daemonScroll = 0
 			return m, tea.Batch(m.refreshDaemonStatusCmd(), m.daemonPreviewCmd(m.daemonTab))
 		}
+		if key == "n" && m.notepad != nil {
+			m.openSubView(viewNotepad)
+			return m, nil
+		}
 
 		switch key {
 		case "up", "k":
@@ -1036,35 +1111,37 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
-	switch key {
-	case "q", "esc", "f10", "0":
+	switch {
+	case msg.Type == tea.KeyF10 || key == "q" || key == "esc" || key == "f10" || key == "0":
 		m.fullExitRequested = !m.supervisorMode
 		return m, tea.Quit
-	case "up", "k":
+	case msg.Type == tea.KeyUp || key == "up" || key == "k":
 		if m.menuCursor > 0 {
 			m.menuCursor--
 		}
 		return m, nil
-	case "down", "j":
+	case msg.Type == tea.KeyDown || key == "down" || key == "j":
 		if m.menuCursor < len(mainMenuItems)-1 {
 			m.menuCursor++
 		}
 		return m, nil
-	case "enter":
+	case msg.Type == tea.KeyEnter || key == "enter":
 		return m.activateMenuItem(m.menuCursor)
-	case "1":
+	case msg.Type == tea.KeyF1 || key == "f1" || key == "?":
 		return m.activateMenuItem(0)
-	case "2", "o":
+	case msg.Type == tea.KeyF2 || key == "f2" || key == "1":
 		return m.activateMenuItem(1)
-	case "3", "a":
+	case msg.Type == tea.KeyF3 || key == "f3" || key == "2" || key == "n":
 		return m.activateMenuItem(2)
-	case "4", "c":
+	case msg.Type == tea.KeyF4 || key == "f4" || key == "3" || key == "o":
 		return m.activateMenuItem(3)
-	case "5", "d":
+	case msg.Type == tea.KeyF5 || key == "f5" || key == "4" || key == "a":
 		return m.activateMenuItem(4)
-	case "6":
+	case msg.Type == tea.KeyF6 || key == "f6" || key == "5" || key == "c":
 		return m.activateMenuItem(5)
-	case "s":
+	case msg.Type == tea.KeyF7 || key == "f7" || key == "6" || key == "d":
+		return m.activateMenuItem(6)
+	case key == "s":
 		action := "start"
 		if m.daemonStatus.Active {
 			action = "stop"
@@ -1072,11 +1149,11 @@ func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		m.daemonBusy = true
 		m.statusMsg = fmt.Sprintf("⚡ Ejecutando %s en daemon OpenTelemetry...", action)
 		return m, m.daemonActionCmd(action)
-	case "r":
+	case key == "r":
 		m.daemonBusy = true
 		m.statusMsg = "⚡ Reiniciando daemon OpenTelemetry..."
 		return m, m.daemonActionCmd("restart")
-	case "e":
+	case key == "e":
 		action := "enable"
 		if m.daemonStatus.Enabled {
 			action = "disable"
@@ -1084,15 +1161,12 @@ func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		m.daemonBusy = true
 		m.statusMsg = fmt.Sprintf("⚡ Ejecutando %s en daemon OpenTelemetry...", action)
 		return m, m.daemonActionCmd(action)
-	case "i":
+	case key == "i":
 		m.daemonBusy = true
 		m.statusMsg = "⚡ Instalando unidad systemd..."
 		return m, m.daemonActionCmd("install")
-	case "f":
+	case key == "f":
 		return m, m.refreshDaemonStatusCmd()
-	}
-	if msg.Type == tea.KeyF1 || key == "?" {
-		m.showHelp = true
 	}
 	return m, nil
 }
@@ -1100,14 +1174,22 @@ func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 func (m AppModel) activateMenuItem(idx int) (tea.Model, tea.Cmd) {
 	m.statusMsg = ""
 	switch idx {
-	case 0: // Contenedores
+	case 0: // F1 Ayuda
+		m.showHelp = true
+		return m, nil
+	case 1: // F2 Contenedores
 		m.state = viewContainers
 		return m, m.fetchSelectedMetricsCmd()
-	case 1: // Daemon OpenTelemetry
+	case 2: // F3 Notepad
+		if m.notepad != nil {
+			m.openSubView(viewNotepad)
+		}
+		return m, nil
+	case 3: // F4 Daemon OpenTelemetry
 		m.openSubView(viewDaemon)
 		m.daemonScroll = 0
 		return m, tea.Batch(m.refreshDaemonStatusCmd(), m.daemonPreviewCmd(m.daemonTab))
-	case 2: // AutoDoctor
+	case 4: // F5 AutoDoctor
 		m.openSubView(viewAutoDoctor)
 		m.doctorScroll = 0
 		if m.healthReport == nil && !m.isAuditing && m.cli != nil {
@@ -1115,15 +1197,15 @@ func (m AppModel) activateMenuItem(idx int) (tea.Model, tea.Cmd) {
 			return m, m.runAuditCmd()
 		}
 		return m, nil
-	case 3: // Docker Compose
+	case 5: // F6 Docker Compose
 		m.refreshComposeEntries()
 		m.openSubView(viewCompose)
 		m.composeCursor = 0
 		return m, nil
-	case 4: // System Info
+	case 6: // F7 System Info
 		m.openSubView(viewSystemInfo)
 		return m, nil
-	case 5: // Salir
+	case 7: // Esc / F10 Salir
 		m.fullExitRequested = !m.supervisorMode
 		return m, tea.Quit
 	}
@@ -1196,17 +1278,21 @@ func (m AppModel) View() string {
 	if m.err != nil && m.state == viewContainers {
 		w := max(50, m.width)
 		h := max(15, m.height)
-		lines := []string{
-			padOrTruncate(HeaderTitleStyle.Render(" DOCKERETIOR "), w),
-			strings.Repeat(" ", w),
-			padOrTruncate(fmt.Sprintf("⚠️  Error conectando con Docker Daemon: %v", m.err), w),
-			strings.Repeat(" ", w),
-			padOrTruncate(DimStyle.Render("[m: Menú Principal] [o: Daemon OTel] [r: Reintentar] [c: Compose offline] [F10 / q / Esc: Salir]"), w),
-		}
-		for len(lines) < h {
-			lines = append(lines, strings.Repeat(" ", w))
-		}
-		return strings.Join(lines[:h], "\n")
+		hdr := ncFillSpan(" DOCKERETIOR │ Docker Offline ", w, ncTopBarStyle)
+		msgBox := DrawDoubleBox("ERROR DE CONEXIÓN", []string{
+			ncRedStyle.Render("No se pudo conectar con Docker Daemon:"),
+			ncWhiteStyle.Render(fmt.Sprintf("%v", m.err)),
+			"",
+			ncDimStyle.Render("Usa [m] Menú Principal, [o] Daemon OTel, [c] Compose offline o [r] Reintentar."),
+		}, min(70, w-4), 0, NCYellow, NCBrightCyan, NCBlue)
+		ftr := RenderNCFunctionBar([]BottomBarItem{
+			{Key: "m", Label: "Menú"},
+			{Key: "o", Label: "Daemon"},
+			{Key: "c", Label: "Compose"},
+			{Key: "r", Label: "Reintent"},
+			{Key: "F10", Label: "Salir"},
+		}, w)
+		return fitModalFrameBg(hdr, msgBox, ftr, w, h, NCBlue)
 	}
 
 	switch m.state {
@@ -1214,9 +1300,11 @@ func (m AppModel) View() string {
 		if m.showHelp {
 			w := max(50, m.width)
 			h := max(15, m.height)
-			hdr := padOrTruncate(HeaderTitleStyle.Render(" ⚓ DOCKERETIOR "), w)
-			ftr := padOrTruncate(DimStyle.Render("[Esc / F1: Volver al menú]"), w)
-			return fitModalFrame(hdr, RenderHelpModal(w), ftr, w, h)
+			hdr := ncFillSpan(" DOCKERETIOR v1.5 │ Ayuda y Atajos ", w, ncTopBarStyle)
+			ftr := RenderNCFunctionBar([]BottomBarItem{
+				{Key: "Esc/F1", Label: "Cerrar Ayuda"},
+			}, w)
+			return fitModalFrameBg(hdr, RenderHelpModal(w), ftr, w, h, NCBlack)
 		}
 		return renderMainMenuView(
 			m.menuCursor,
@@ -1229,6 +1317,11 @@ func (m AppModel) View() string {
 			m.width,
 			m.height,
 		)
+	case viewNotepad:
+		if m.notepad != nil {
+			return m.notepad.View(m.width, m.height)
+		}
+		return ""
 	case viewDaemon:
 		return renderDaemonView(
 			m.daemonStatus,
@@ -1275,22 +1368,27 @@ func renderSystemInfoView(info system.Info, width int, height int) string {
 	if height < 15 {
 		height = 24
 	}
-	lines := []string{
-		padOrTruncate(SelectedRowStyle.Render("─── INFORMACIÓN DEL DOCKER DAEMON ───"), width),
-		strings.Repeat(" ", width),
-		padOrTruncate(fmt.Sprintf(" • %-25s: %s", "Docker Server Version", info.ServerVersion), width),
-		padOrTruncate(fmt.Sprintf(" • %-25s: %s", "Sistema Operativo", info.OperatingSystem), width),
-		padOrTruncate(fmt.Sprintf(" • %-25s: %s (%s)", "Kernel & Arquitectura", info.KernelVersion, info.Architecture), width),
-		padOrTruncate(fmt.Sprintf(" • %-25s: %d (En ejecución: %d, Pausados: %d, Detenidos: %d)",
-			"Contenedores Totales", info.Containers, info.ContainersRunning, info.ContainersPaused, info.ContainersStopped), width),
-		padOrTruncate(fmt.Sprintf(" • %-25s: %d", "Imágenes Locales", info.Images), width),
-		padOrTruncate(fmt.Sprintf(" • %-25s: %s", "Storage Driver", info.Driver), width),
-		padOrTruncate(fmt.Sprintf(" • %-25s: %d CPUs | %.2f GB RAM", "Recursos Host", info.NCPU, float64(info.MemTotal)/(1024*1024*1024)), width),
-		strings.Repeat(" ", width),
-		padOrTruncate(DimStyle.Render("[q / Esc / d: Volver]"), width),
+	header := ncFillSpan(" INFORMACIÓN DEL DOCKER DAEMON & HOST ", width, ncTopBarStyle)
+	row := func(label, val string) string {
+		return ncYellowStyle.Render(fmt.Sprintf(" %-24s", label)) + ncWhiteStyle.Render(": "+val)
 	}
-	for len(lines) < height {
-		lines = append(lines, strings.Repeat(" ", width))
+	boxLines := []string{
+		row("Docker Server Version", info.ServerVersion),
+		row("Sistema Operativo", info.OperatingSystem),
+		row("Kernel & Arquitectura", fmt.Sprintf("%s (%s)", info.KernelVersion, info.Architecture)),
+		row("Contenedores Totales", fmt.Sprintf("%d (Run: %d, Paused: %d, Stopped: %d)",
+			info.Containers, info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)),
+		row("Imágenes Locales", fmt.Sprintf("%d", info.Images)),
+		row("Storage Driver", info.Driver),
+		row("Recursos Host", fmt.Sprintf("%d CPUs │ %.2f GB RAM", info.NCPU, float64(info.MemTotal)/(1024*1024*1024))),
 	}
-	return strings.Join(lines[:height], "\n")
+	boxHeight := height - 2
+	if boxHeight < 6 {
+		boxHeight = 6
+	}
+	box := DrawDoubleBox("DOCKER ENGINE & HOST", boxLines, width, boxHeight, NCYellow, NCBrightCyan, NCBlue)
+	footer := RenderNCFunctionBar([]BottomBarItem{
+		{Key: "Esc/q/d", Label: "Volver"},
+	}, width)
+	return header + "\n" + box + "\n" + footer
 }

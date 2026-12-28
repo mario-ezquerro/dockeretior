@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -26,7 +27,12 @@ import (
 	"golang.org/x/term"
 )
 
-const appVersion = "1.4.1"
+const appVersion = "1.5.0"
+
+const (
+	sshBlockStart = "# >>> dockeretior ssh >>>"
+	sshBlockEnd   = "# <<< dockeretior ssh <<<"
+)
 
 // Supported hotkey trigger sequences
 var (
@@ -53,6 +59,23 @@ func isTriggerSequence(b []byte) bool {
 		return true
 	}
 	return bytes.Equal(b, seqF12Standard)
+}
+
+// resolveRunMode determines whether dockeretior starts as resident supervisor, direct TUI, or Notepad.
+func resolveRunMode(supervisorFlag, tuiFlag, containersFlag, notepadFlag, alreadyActive, isTTY bool) string {
+	if notepadFlag {
+		return "notepad"
+	}
+	if tuiFlag || containersFlag {
+		return "tui"
+	}
+	if supervisorFlag {
+		return "supervisor"
+	}
+	if !alreadyActive && isTTY {
+		return "supervisor"
+	}
+	return "tui"
 }
 
 // chanReader provides a non-blocking, deadlock-free io.Reader fed by keyboard chunks.
@@ -145,6 +168,8 @@ type Supervisor struct {
 	mu         sync.Mutex
 	tuiProgram *tea.Program
 	tuiInput   *chanReader
+	tuiDone    chan struct{}
+	notepad    *tui.NotepadModel
 	dockerAPI  docker.API
 	cmd        *exec.Cmd
 	done       chan struct{}
@@ -187,11 +212,143 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
+func sshMarkerPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", fmt.Errorf("no se pudo determinar el directorio HOME")
+	}
+	return filepath.Join(home, ".dockeretior_disabled"), nil
+}
+
+func sshProfileSnippet() string {
+	binPath, err := os.Executable()
+	if err != nil || binPath == "" {
+		binPath = "/usr/local/bin/dockeretior"
+	}
+	return fmt.Sprintf(`%s
+if [ -z "${DOCKERETIOR_ACTIVE:-}" ] && [ -z "${DOCKERETIOR_DISABLE:-}" ] && [ ! -f "${HOME:-}/.dockeretior_disabled" ]; then
+    case "$-" in
+        *i*)
+            if [ -n "${SSH_TTY:-}${SSH_CONNECTION:-}" ] && [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ] && [ -x %q ]; then
+                exec %q --supervisor --login-shell
+            fi
+            ;;
+    esac
+fi
+%s
+`, sshBlockStart, binPath, binPath, sshBlockEnd)
+}
+
+func chooseUserProfileFile(home string) string {
+	shell := filepath.Base(os.Getenv("SHELL"))
+	if shell == "zsh" {
+		return filepath.Join(home, ".zprofile")
+	}
+	bashProfile := filepath.Join(home, ".bash_profile")
+	if _, err := os.Stat(bashProfile); err == nil {
+		return bashProfile
+	}
+	return filepath.Join(home, ".bashrc")
+}
+
+func stripSSHBlock(content string) (string, bool) {
+	startIdx := strings.Index(content, sshBlockStart)
+	if startIdx < 0 {
+		return content, false
+	}
+	endIdx := strings.Index(content[startIdx:], sshBlockEnd)
+	if endIdx < 0 {
+		return content, false
+	}
+	endPos := startIdx + endIdx + len(sshBlockEnd)
+	if endPos < len(content) && content[endPos] == '\n' {
+		endPos++
+	}
+	before := content[:startIdx]
+	after := content[endPos:]
+	return strings.TrimRight(before, "\n") + "\n" + strings.TrimLeft(after, "\n"), true
+}
+
+func runSSHEnable() error {
+	marker, err := sshMarkerPath()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	if _, err := os.Stat("/etc/profile.d/zz-dockeretior.sh"); err == nil {
+		fmt.Println("✔ Auto-residente SSH activado (usando /etc/profile.d/zz-dockeretior.sh).")
+		fmt.Println("  En tu próxima sesión SSH interactiva, Dockeretior quedará residente automáticamente.")
+		fmt.Println("  Teclas: [Ctrl+\\] / [F12] / [Ctrl+Alt+Espacio]")
+		return nil
+	}
+
+	home := filepath.Dir(marker)
+	profilePath := chooseUserProfileFile(home)
+	existingBytes, _ := os.ReadFile(profilePath)
+	existing := string(existingBytes)
+	if strings.Contains(existing, sshBlockStart) {
+		fmt.Printf("✔ Auto-residente SSH ya estaba configurado en %s.\n", profilePath)
+		return nil
+	}
+
+	var b strings.Builder
+	b.WriteString(existing)
+	if len(existing) > 0 && !strings.HasSuffix(existing, "\n") {
+		b.WriteByte('\n')
+	}
+	if len(existing) > 0 {
+		b.WriteByte('\n')
+	}
+	b.WriteString(sshProfileSnippet())
+
+	if err := os.WriteFile(profilePath, []byte(b.String()), 0644); err != nil {
+		return fmt.Errorf("no se pudo escribir %s: %w", profilePath, err)
+	}
+	fmt.Printf("✔ Auto-residente SSH activado en %s.\n", profilePath)
+	fmt.Println("  Reconecta por SSH y pulsa [Ctrl+\\] / [F12] / [Ctrl+Alt+Espacio] para abrir el menú.")
+	return nil
+}
+
+func runSSHDisable() error {
+	marker, err := sshMarkerPath()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(marker, []byte("disabled\n"), 0644); err != nil {
+		return err
+	}
+
+	home := filepath.Dir(marker)
+	for _, name := range []string{".bash_profile", ".bashrc", ".zprofile", ".zshrc"} {
+		p := filepath.Join(home, name)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if updated, changed := stripSSHBlock(string(data)); changed {
+			_ = os.WriteFile(p, []byte(updated), 0644)
+			fmt.Printf("✔ Bloque SSH eliminado de %s.\n", p)
+		}
+	}
+	fmt.Printf("✔ Auto-residente SSH desactivado para tu usuario (%s).\n", marker)
+	fmt.Println("  Puedes reactivarlo cuando quieras con: dockeretior --ssh-enable")
+	return nil
+}
+
 func main() {
-	supervisorFlag := flag.Bool("supervisor", false, "Inicia como supervisor PTY latente en segundo plano (Hot-Toggle)")
+	supervisorFlag := flag.Bool("supervisor", false, "Fuerza modo supervisor PTY residente en segundo plano (Hot-Toggle)")
 	flag.BoolVar(supervisorFlag, "s", false, "Alias de --supervisor")
-	_ = flag.Bool("tui", true, "Lanza directamente la interfaz TUI (activo por defecto)")
-	containersFlag := flag.Bool("containers", false, "Abre la TUI directamente en el panel de contenedores en lugar del menú principal")
+	tuiFlag := flag.Bool("tui", false, "Abre directamente la interfaz TUI sin supervisor PTY")
+	flag.BoolVar(tuiFlag, "t", false, "Alias de --tui")
+	containersFlag := flag.Bool("containers", false, "Abre la TUI directamente en el panel de contenedores")
+	notepadFlag := flag.Bool("notepad", false, "Abre directamente el editor Notepad integrado (ruta de archivo opcional)")
+	flag.BoolVar(notepadFlag, "n", false, "Alias de --notepad")
+	loginShellFlag := flag.Bool("login-shell", false, "Inicia la shell interna del supervisor como login shell (-l)")
+	sshEnableFlag := flag.Bool("ssh-enable", false, "Activa el inicio residente automático en sesiones SSH para el usuario actual")
+	sshDisableFlag := flag.Bool("ssh-disable", false, "Desactiva el inicio residente automático en sesiones SSH para el usuario actual")
 	debugKeys := flag.Bool("debug-keys", false, "Modo diagnóstico: muestra los bytes exactos enviados por el teclado")
 	doctorFlag := flag.Bool("doctor", false, "Ejecuta AutoDoctor y muestra el informe de salud del servidor en consola")
 	composeFlag := flag.Bool("compose", false, "Analiza y muestra el mapa topológico del archivo Compose local (o ruta indicada)")
@@ -206,7 +363,22 @@ func main() {
 	flag.Parse()
 
 	if *versionFlag {
-		fmt.Printf("dockeretior v%s (Docker TUI, AutoDoctor, Compose Topology & OpenTelemetry Exporter)\n", appVersion)
+		fmt.Printf("dockeretior v%s (SideKick/Norton TUI, Notepad, AutoDoctor, Compose & OpenTelemetry Exporter)\n", appVersion)
+		return
+	}
+
+	if *sshEnableFlag {
+		if err := runSSHEnable(); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *sshDisableFlag {
+		if err := runSSHDisable(); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -280,15 +452,27 @@ func main() {
 		return
 	}
 
-	dockerCli, err := docker.NewClient()
+	// Notepad can open directly even without Docker socket
+	notepadFile := ""
+	if *notepadFlag && flag.NArg() > 0 {
+		notepadFile = flag.Arg(0)
+	}
+
+	alreadyActive := os.Getenv("DOCKERETIOR_ACTIVE") != ""
+	isTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	mode := resolveRunMode(*supervisorFlag, *tuiFlag, *containersFlag, *notepadFlag, alreadyActive, isTTY)
+
 	var dockerAPI docker.API
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  Aviso: Docker socket no detectado (%v). Ejecutando en modo desconectado.\n", err)
-	} else if dockerCli != nil {
-		dockerAPI = dockerCli
-		defer func() {
-			_ = dockerCli.Close()
-		}()
+	if mode != "notepad" {
+		dockerCli, err := docker.NewClient()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "⚠️  Aviso: Docker socket no detectado (%v). Ejecutando en modo desconectado.\n", err)
+		} else if dockerCli != nil {
+			dockerAPI = dockerCli
+			defer func() {
+				_ = dockerCli.Close()
+			}()
+		}
 	}
 
 	if *daemonFlag {
@@ -356,10 +540,12 @@ func main() {
 		return
 	}
 
-	if !*supervisorFlag {
+	if mode == "notepad" || mode == "tui" {
 		cwd, _ := os.Getwd()
 		p := tea.NewProgram(tui.NewAppWithOptions(dockerAPI, cwd, tui.AppOptions{
 			StartInContainers: *containersFlag,
+			StartInNotepad:    mode == "notepad",
+			NotepadFile:       notepadFile,
 		}), tea.WithAltScreen())
 		if _, err := p.Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error ejecutando TUI: %v\n", err)
@@ -368,7 +554,7 @@ func main() {
 		return
 	}
 
-	exitMsg, exitCode := runSupervisor(dockerAPI)
+	exitMsg, exitCode := runSupervisor(dockerAPI, *loginShellFlag)
 	if exitMsg != "" {
 		os.Stdout.WriteString(exitMsg)
 	}
@@ -424,13 +610,19 @@ func runDaemonCtl(action string) error {
 	return err
 }
 
-func runSupervisor(dockerAPI docker.API) (string, int) {
+func runSupervisor(dockerAPI docker.API, loginShell bool) (string, int) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
 	}
 
-	cmd := exec.Command(shell)
+	var args []string
+	if loginShell {
+		args = append(args, "-l")
+	}
+	cmd := exec.Command(shell, args...)
+	cmd.Env = append(os.Environ(), "DOCKERETIOR_ACTIVE=1")
+
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error al iniciar pseudo-terminal (PTY): %v\n", err)
@@ -479,7 +671,13 @@ func runSupervisor(dockerAPI docker.API) (string, int) {
 	}()
 	sigChan <- syscall.SIGWINCH
 
-	welcomeBanner := "\r\n\x1b[38;5;99m⚓ Dockeretior Supervisor activo\x1b[0m \x1b[90m(Toggle: [Ctrl+\\] / [F12] | Volver: q/Esc | Salir todo: 'exit' o Ctrl+Q)\x1b[0m\r\n"
+	// Retro Norton Commander / Borland SideKick startup banner
+	welcomeBanner := fmt.Sprintf(
+		"\r\n\x1b[1;33;44m ╔══ DOCKERETIOR v%s RESIDENTE (SIDEKICK / NORTON) ══╗ \x1b[0m\r\n"+
+			"\x1b[1;30;46m Hotkey: [Ctrl+\\] / [F12] / [Ctrl+Alt+Espacio] \x1b[0m "+
+			"\x1b[36mVolver: Esc/F10 │ Cerrar todo: Ctrl+Q o 'exit'\x1b[0m\r\n",
+		appVersion,
+	)
 	os.Stdout.WriteString(welcomeBanner)
 
 	go func() {
@@ -554,10 +752,12 @@ loop:
 	wasInMenu := sup.inMenu
 	p := sup.tuiProgram
 	tuiIn := sup.tuiInput
+	tuiDone := sup.tuiDone
 	exitMsg := sup.exitMsg
 	sup.inMenu = false
 	sup.tuiProgram = nil
 	sup.tuiInput = nil
+	sup.tuiDone = nil
 	sup.mu.Unlock()
 
 	if wasInMenu {
@@ -567,7 +767,13 @@ loop:
 		if p != nil {
 			p.Quit()
 		}
-		os.Stdout.WriteString("\x1b[?1049l")
+		if tuiDone != nil {
+			select {
+			case <-tuiDone:
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		os.Stdout.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
 	}
 
 	_ = ptmx.Close()
@@ -585,17 +791,23 @@ func (s *Supervisor) toggle() {
 			pid = s.cmd.Process.Pid
 		}
 		currentDir := compose.GetProcessCwd(pid)
+		sharedNP := s.notepad
 
 		os.Stdout.WriteString("\x1b[?1049h\x1b[H")
 
 		reader := newChanReader(64)
+		done := make(chan struct{})
 		p := tea.NewProgram(
-			tui.NewAppWithMode(s.dockerAPI, currentDir, true),
+			tui.NewAppWithOptions(s.dockerAPI, currentDir, tui.AppOptions{
+				SupervisorMode: true,
+				SharedNotepad:  sharedNP,
+			}),
 			tea.WithInput(reader),
 			tea.WithOutput(os.Stdout),
 		)
 		s.tuiInput = reader
 		s.tuiProgram = p
+		s.tuiDone = done
 		s.mu.Unlock()
 
 		if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
@@ -605,37 +817,46 @@ func (s *Supervisor) toggle() {
 			}(p, w, h)
 		}
 
-		go func(prog *tea.Program, inp *chanReader) {
+		go func(prog *tea.Program, inp *chanReader, d chan struct{}) {
+			defer close(d)
 			finalModel, _ := prog.Run()
 			_ = inp.Close()
 
+			appModel, ok := finalModel.(tui.AppModel)
+
 			s.mu.Lock()
+			if ok && appModel.Notepad() != nil {
+				s.notepad = appModel.Notepad()
+			}
 			if s.tuiProgram == prog {
 				if s.inMenu {
 					s.inMenu = false
-					os.Stdout.WriteString("\x1b[?1049l")
 				}
 				s.tuiProgram = nil
 				s.tuiInput = nil
+				s.tuiDone = nil
 			}
+			os.Stdout.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
 			s.mu.Unlock()
 
-			if appModel, ok := finalModel.(tui.AppModel); ok && appModel.ShouldExitSupervisor() {
+			if ok && appModel.ShouldExitSupervisor() {
 				_ = s.ptmx.Close()
 				if s.cmd != nil && s.cmd.Process != nil {
 					_ = s.cmd.Process.Kill()
 				}
 				s.requestShutdown("\r\n\x1b[32m✔ Dockeretior finalizado con éxito.\x1b[0m\r\n")
 			}
-		}(p, reader)
+		}(p, reader, done)
 		return
 	}
 
 	s.inMenu = false
 	p := s.tuiProgram
 	inp := s.tuiInput
+	done := s.tuiDone
 	s.tuiProgram = nil
 	s.tuiInput = nil
+	s.tuiDone = nil
 	s.mu.Unlock()
 
 	if inp != nil {
@@ -644,7 +865,13 @@ func (s *Supervisor) toggle() {
 	if p != nil {
 		p.Quit()
 	}
-	os.Stdout.WriteString("\x1b[?1049l")
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	os.Stdout.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
 }
 
 func runDebugKeys() {
@@ -739,7 +966,7 @@ func printDoctorCLIReport(rep *autodoctor.HealthReport) {
 		fmt.Println("--------------------------------------------------------------------------------")
 		fmt.Printf("💡 ESPACIO RECUPERABLE: %s acumulados en imágenes sin usar, volúmenes huérfanos y caché de Docker.\n",
 			docker.FormatBytes(uint64(max(int64(0), rep.Storage.TotalReclaimableBytes))))
-		fmt.Printf("   Para liberar imágenes dangling y caché de forma segura: dockeretior (pulsa 'a' y luego 'c')\n")
+		fmt.Printf("   Para liberar imágenes dangling y caché de forma segura: dockeretior --tui (pulsa 'a' y luego 'c')\n")
 		fmt.Printf("   o por consola: docker image prune && docker builder prune\n")
 	}
 	fmt.Println("================================================================================")
