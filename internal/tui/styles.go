@@ -4,7 +4,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Authentic 16-color DOS Norton Commander / Borland SideKick palette.
+// Classic 16-color DOS-inspired blue/cyan/yellow palette.
 var (
 	NCBlue       = lipgloss.Color("#0000AA") // Classic panel background
 	NCDarkBlue   = lipgloss.Color("#000055") // Drop shadow / subtle frame
@@ -19,7 +19,7 @@ var (
 	NCRedBg      = lipgloss.Color("#AA0000") // DOS red alert / confirm dialog background
 )
 
-// Legacy exported theme variables mapped to the Norton Commander palette.
+// Legacy exported theme variables mapped to the classic blue palette.
 var (
 	PrimaryColor   = NCBrightCyan
 	SecondaryColor = NCCyan
@@ -32,7 +32,7 @@ var (
 	TextDim        = NCGray
 )
 
-// Norton Commander reusable styles (with explicit backgrounds to avoid black gaps).
+// Reusable panel styles (with explicit backgrounds to avoid black gaps).
 var (
 	ncTopBarStyle = lipgloss.NewStyle().
 			Bold(true).
@@ -77,7 +77,7 @@ var (
 				Background(NCBlue)
 )
 
-// Exported Lip Gloss styles mapped to the Norton Commander palette.
+// Exported Lip Gloss styles mapped to the classic blue palette.
 var (
 	HeaderTitleStyle = lipgloss.NewStyle().
 				Bold(true).

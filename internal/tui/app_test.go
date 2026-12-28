@@ -13,6 +13,7 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 )
 
 func writeTestFile(path, content string) error {
@@ -204,7 +205,7 @@ func TestMainMenuAndDaemonActions(t *testing.T) {
 		t.Errorf("expected daemon enabled after 'e'")
 	}
 
-	// Open daemon console with F4 (SideKick item 3)
+	// Open daemon console with F4 (main menu item 3)
 	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyF4})
 	got = u.(AppModel)
 	if got.state != viewDaemon {
@@ -510,5 +511,46 @@ func TestDaemonPortConflictModalAndChangePort(t *testing.T) {
 	got = u.(AppModel)
 	if got.daemonStatus.ListenAddr != ":9090" {
 		t.Fatalf("expected updated ListenAddr=:9090, got %q", got.daemonStatus.ListenAddr)
+	}
+}
+
+func TestResumeForOverlayPreservesActiveViewAndNotepad(t *testing.T) {
+	dir := t.TempDir()
+	stub := &stubDockerAPI{}
+	m := NewAppWithOptions(stub, dir, AppOptions{
+		SupervisorMode:    true,
+		DisableAutoAlerts: true,
+	})
+	m.width = 80
+	m.height = 24
+
+	// Enter Notepad and edit without saving
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyF3})
+	got := u.(AppModel)
+	if got.state != viewNotepad {
+		t.Fatalf("expected viewNotepad, got %d", got.state)
+	}
+	sendRunes(got.Notepad(), "borrador sin guardar")
+	savedRow, savedCol := got.Notepad().row, got.Notepad().col
+
+	// Simulate hiding via magic hotkey and resuming over a fresh shell snapshot
+	sc := vtscreen.New(100, 30)
+	_, _ = sc.Write([]byte("root@srv:~# docker ps\r\nCONTAINER ID   IMAGE"))
+	resumed := got.ResumeForOverlay(dir, sc.Snapshot(), 100, 30)
+	if resumed.state != viewNotepad {
+		t.Fatalf("expected ResumeForOverlay to remain in viewNotepad, got %d", resumed.state)
+	}
+	if !resumed.Notepad().Dirty() || resumed.Notepad().Content() != "borrador sin guardar" {
+		t.Fatalf("expected unsaved Notepad text preserved, got dirty=%t content=%q", resumed.Notepad().Dirty(), resumed.Notepad().Content())
+	}
+	if resumed.Notepad().row != savedRow || resumed.Notepad().col != savedCol {
+		t.Fatalf("expected cursor (%d,%d), got (%d,%d)", savedRow, savedCol, resumed.Notepad().row, resumed.Notepad().col)
+	}
+
+	// Returning to viewMenu overlays the live shell text behind the centered menu
+	resumed.state = viewMenu
+	rendered := resumed.View()
+	if !strings.Contains(rendered, "docker ps") {
+		t.Fatalf("expected underlying shell text 'docker ps' to remain visible behind centered menu")
 	}
 }

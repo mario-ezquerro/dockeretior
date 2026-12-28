@@ -45,7 +45,7 @@ type notepadDirEntry struct {
 	Size  int64
 }
 
-// NotepadModel is a built-in Norton Commander / Borland SideKick text editor.
+// NotepadModel is a built-in classic DOS-style text file editor.
 type NotepadModel struct {
 	lines            [][]rune
 	row              int
@@ -1056,7 +1056,7 @@ func (n *NotepadModel) ensureCursorVisible(bodyHeight, textWidth int) {
 	}
 }
 
-// View renders the Norton Commander / Borland SideKick Notepad at exact width x height.
+// View renders the built-in classic blue Notepad at exact width x height.
 func (n *NotepadModel) View(width, height int) string {
 	if width < 50 {
 		width = 80
@@ -1092,7 +1092,7 @@ func (n *NotepadModel) View(width, height int) string {
 	}
 	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
-	// Bottom function bar (Norton Commander F1..F10)
+	// Bottom function bar (F1..F10)
 	bottomBar := RenderNCFunctionBar([]BottomBarItem{
 		{Key: "F1", Label: "Ayuda"},
 		{Key: "F2", Label: "Guardar"},
@@ -1159,7 +1159,7 @@ func (n *NotepadModel) View(width, height int) string {
 
 	statusText := n.statusMsg
 	if statusText == "" {
-		statusText = "[Ctrl+S Guardar] [Ctrl+O Abrir] [Ctrl+F Buscar] [Ctrl+Z Deshacer] [Ctrl+C/V Copiar/Pegar]"
+		statusText = "[Ctrl+\\ / F12: Shell sin cerrar] [Ctrl+S Guardar] [Ctrl+O Abrir] [Ctrl+F Buscar] [Ctrl+Z Deshacer]"
 	}
 	statusLine := ncFillSpan(" "+statusText, width, ncStatusBarStyle)
 
@@ -1272,11 +1272,11 @@ func (n *NotepadModel) renderModal(width int) string {
 			return wStyle.Render(" ") + yStyle.Render(fmt.Sprintf("%-14s", k)) + wStyle.Render(" : "+d)
 		}
 		lines := []string{
-			yStyle.Render("NOTEPAD - ATAJOS DE TECLADO (NORTON / SIDEKICK)"),
+			yStyle.Render("NOTEPAD - ATAJOS DE TECLADO"),
 			ncDividerSentinel,
 			row("F1", "Mostrar esta ayuda"),
 			row("F2 / Ctrl+S", "Guardar cambios"),
-			row("F3 / Ctrl+O", "Abrir archivo (explorador Norton; Tab cambia foco)"),
+			row("F3 / Ctrl+O", "Abrir archivo (explorador; Tab cambia foco)"),
 			row("F4", "Nuevo documento en blanco"),
 			row("F5 / Ctrl+F", "Buscar texto (Ctrl+N repetir búsqueda)"),
 			row("F6", "Guardar como..."),
@@ -1285,7 +1285,8 @@ func (n *NotepadModel) renderModal(width int) string {
 			row("F9 / Ctrl+Z", "Deshacer último cambio"),
 			row("Ctrl+C / Ctrl+V", "Copiar / Pegar línea actual"),
 			row("Ctrl+D", "Duplicar línea actual"),
-			row("F10 / Esc", "Salir del Notepad (pregunta si hay cambios)"),
+			row("Ctrl+\\ / F12", "Volver a shell sin cerrar Notepad"),
+			row("F10 / Esc", "Cerrar Notepad (pregunta si hay cambios)"),
 			ncDividerSentinel,
 			ncDimStyle.Render("Pulsa [Esc], [Enter] o [F1] para continuar."),
 		}

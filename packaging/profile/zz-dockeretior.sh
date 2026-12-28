@@ -1,4 +1,4 @@
-# Dockeretior resident SSH supervisor (Borland SideKick / Norton Commander mode)
+# Dockeretior resident SSH supervisor
 # Se activa automáticamente solo en sesiones SSH interactivas.
 # Para desactivarlo en tu usuario: dockeretior --ssh-disable (o export DOCKERETIOR_DISABLE=1).
 

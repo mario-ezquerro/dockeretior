@@ -56,7 +56,7 @@ func (c Config) withDefaults() Config {
 		c.AuditInterval = defaultAuditInterval
 	}
 	if c.Version == "" {
-		c.Version = "1.5.1"
+		c.Version = "1.5.2"
 	}
 	return c
 }

@@ -25,7 +25,7 @@ func renderDaemonView(
 		height = 24
 	}
 
-	// 1. Top Norton Commander Bar
+	// 1. Top Status Bar
 	addr := ds.ListenAddr
 	if addr == "" {
 		addr = ":8080"
@@ -90,7 +90,7 @@ func renderDaemonView(
 	// 3. Action bar on NCBlue
 	actionsLine := ncFillSpan(" [s] Start  [x] Stop  [r] Restart  [p] Puerto  [e] Enable  [d] Disable  [i] Install  [l] Logs/Met", width, ncYellowStyle)
 
-	// 4. Bottom status + Norton Commander function bar
+	// 4. Bottom status + classic function bar
 	var bottomLines []string
 	if statusMsg != "" {
 		bottomLines = append(bottomLines, ncFillSpan(" ⚡ "+statusMsg, width, ncStatusBarStyle))

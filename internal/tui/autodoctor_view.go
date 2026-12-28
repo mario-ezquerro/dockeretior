@@ -10,7 +10,7 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// renderAutoDoctorView renders the intelligent diagnostics screen in Norton Commander style.
+// renderAutoDoctorView renders the intelligent diagnostics screen in the classic blue style.
 func renderAutoDoctorView(
 	report *autodoctor.HealthReport,
 	isAuditing bool,

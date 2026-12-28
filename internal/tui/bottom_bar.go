@@ -14,7 +14,7 @@ type BottomBarItem struct {
 	Label string
 }
 
-// RenderNCFunctionBar formats the classic Norton Commander function-key strip (F1..F10):
+// RenderNCFunctionBar formats the classic function-key strip (F1..F10):
 // yellow key number on black, black label on cyan, padded to exact width on black.
 func RenderNCFunctionBar(items []BottomBarItem, width int) string {
 	if width <= 0 {
@@ -134,7 +134,7 @@ func RenderDeleteConfirmModal(containerName, containerID string, width int) stri
 	return DrawDoubleBox("ELIMINAR CONTENEDOR", lines, boxWidth, 0, NCYellow, NCWhite, NCRedBg)
 }
 
-// RenderHelpModal generates the Norton Commander / SideKick F1 help overlay modal.
+// RenderHelpModal generates the classic F1 help overlay modal.
 func RenderHelpModal(width int) string {
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(NCYellow).Background(NCBlue)
 	kStyle := lipgloss.NewStyle().Bold(true).Foreground(NCYellow).Background(NCBlue)
@@ -147,10 +147,10 @@ func RenderHelpModal(width int) string {
 	}
 
 	lines := []string{
-		titleStyle.Render("DOCKERETIOR v1.5 - ATAJOS ESTILO SIDEKICK / NORTON"),
+		titleStyle.Render("DOCKERETIOR v1.5.2 - ATAJOS DE TECLADO"),
 		ncDividerSentinel,
 		secStyle.Render(" Menú Principal (F1-F7) y Residente SSH:"),
-		formatRow("Ctrl+\\ / F12", "Mostrar u ocultar menú (o Ctrl+Alt+Espacio)"),
+		formatRow("Ctrl+\\ / F12", "Mostrar u ocultar menú (conserva pantalla actual)"),
 		formatRow("F1..F7", "Ayuda, Contenedores, Notepad, Daemon, Doctor, Compose, Info"),
 		formatRow("Ctrl+Q", "Salir completamente del supervisor residente"),
 		ncDividerSentinel,

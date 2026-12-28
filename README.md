@@ -13,7 +13,7 @@
 
 <br/>
 
-**Supervisor residente SSH estilo Borland SideKick / Norton Commander con editor Notepad integrado, AutoDoctor, Docker Compose visual y daemon OpenTelemetry/Prometheus.**
+**Supervisor residente SSH con menú flotante superpuesto sobre tu shell, editor Notepad integrado, AutoDoctor, Docker Compose visual y daemon OpenTelemetry/Prometheus.**
 
 [Características](#-características) • [Instalación](#-instalación) • [Uso y Atajos](#-uso-y-atajos) • [Notepad](#-editor-notepad-integrado) • [Integración SSH](#-integración-automática-por-ssh) • [Licencia](#-licencia)
 
@@ -31,27 +31,28 @@ Permanece **invisible** mientras trabajas con normalidad en tu shell (`bash` o `
 - **`F12`**
 - **`Ctrl + Alt / Option + Espacio`**
 
-Al instante aparece centrado en pantalla un **menú estilo Borland SideKick** con la paleta clásica de **16 colores de Norton Commander** (azul `#0000AA`, cian `#00AAAA`/`#55FFFF`, amarillo `#FFFF55`, marcos dobles `╔═╗║╚═╝` y barra inferior de teclas de función `F1`–`F10`).
+Al instante se **superpone un menú flotante centrado directamente sobre el contenido real de tu shell** (sin borrar el fondo ni ocultar tus comandos previos), con paleta clásica DOS de **16 colores** (azul `#0000AA`, cian `#00AAAA`/`#55FFFF`, amarillo `#FFFF55`, marcos dobles `╔═╗║╚═╝` y barra inferior de teclas de función `F1`–`F10`).
 
-Al cerrar con `Esc` / `F10` (o volver a pulsar el atajo), regresas de forma limpia e intacta a tu shell — conservando en memoria el estado del editor **Notepad** entre invocaciones.
+Cuando ocultas el menú con **`Ctrl + \` / `F12`** (o con `Esc`/`F10` en el menú principal o contenedores), regresas de forma limpia e intacta a tu shell **y Dockeretior conserva el estado completo en memoria**: al volver a pulsar la combinación mágica continuarás exactamente en la misma pantalla, cursor, scroll o edición del **Notepad** donde estabas.
 
 ---
 
 ## ✨ Características
 
-- 🖥️ **Estética clásica Norton Commander & menú centrado Borland SideKick:**
-  - Paleta DOS de 16 colores (`#0000AA`, `#00AAAA`, `#55FFFF`, `#FFFF55`, `#FFFFFF`, `#AA0000`).
-  - Menú principal emergente centrado horizontal y verticalmente sobre fondo negro con sombra, manejado con **`F1`–`F7`** y **`Esc`/`F10`**.
-  - Resumen en vivo del daemon OpenTelemetry y controles rápidos (`s` Start/Stop, `r` Restart, `e` Enable/Disable, `i` Install).
+- 🖥️ **Menú flotante transparente y estética clásica DOS de 16 colores:**
+  - En modo residente, el espejo VT100/ANSI embebido (`internal/vtscreen`) mantiene visible tu salida de shell alrededor de la ventana emergente centrada.
+  - Paleta de 16 colores (`#0000AA`, `#00AAAA`, `#55FFFF`, `#FFFF55`, `#FFFFFF`, `#AA0000`), manejada con **`F1`–`F7`** y **`Esc`/`F10`**.
+  - Resumen en vivo del daemon OpenTelemetry y controles rápidos (`s` Start/Stop, `r` Restart, `e` Enable/Disable, `p` Puerto, `i` Install).
 - 📝 **Editor de texto integrado `Notepad` (`F3` o `dockeretior --notepad [archivo]`):**
   - Bloc de notas persistente por defecto en `~/.dockeretior/notepad.txt` o edición directa de cualquier archivo de configuración / YAML (`F4`/`e` desde la vista Compose).
-  - Barra clásica de funciones `F1`–`F10`, explorador Norton de archivos (`F3`), búsqueda insensible a mayúsculas (`F5`/`Ctrl+N`), ir a línea (`F7`), borrar/copiar/pegar/duplicar línea, deshacer (`F9`/`Ctrl+Z`), UTF-8 y aviso de cambios sin guardar.
+  - Si pulsas `Ctrl+\` / `F12` mientras editas, vuelves a la shell **sin cerrar Notepad** y retomas exactamente donde dejaste el cursor al regresar.
+  - Barra clásica de funciones `F1`–`F10`, explorador de archivos integrado (`F3`), búsqueda insensible a mayúsculas (`F5`/`Ctrl+N`), ir a línea (`F7`), borrar/copiar/pegar/duplicar línea, deshacer (`F9`/`Ctrl+Z`), UTF-8 y aviso de cambios sin guardar.
 - 🔒 **Residente por defecto en sesiones SSH:**
   - El paquete RPM instala `/etc/profile.d/zz-dockeretior.sh` para activar automáticamente el modo residente solo en sesiones SSH interactivas (nunca afecta a `scp`, `sftp`, `rsync` ni comandos `ssh host cmd`).
   - Control por usuario con `dockeretior --ssh-enable` y `dockeretior --ssh-disable`.
 - 📡 **Daemon OpenTelemetry & Prometheus Headless (`:8080/metrics`, sin web UI):**
   - Unifica métricas de host (compatibles con [`node_exporter`](https://github.com/prometheus/node_exporter)), métricas de contenedores (compatibles con [`cAdvisor`](https://github.com/google/cadvisor)) y diagnósticos de AutoDoctor usando **OpenTelemetry**.
-  - Expone `/metrics` y `/healthz` en `:8080` (sin HTML ni interfaz web), y admite push opcional por **OTLP HTTP** (`--otlp-endpoint`).
+  - Expone `/metrics` y `/healthz` en `:8080` (sin HTML ni interfaz web), detecta si el puerto está ocupado y permite cambiarlo desde CLI (`--port-telemetri` / `--port-telemetry`), `--auto-port` o la TUI (`p`).
   - Guía completa en [docs/PROMETHEUS.md](docs/PROMETHEUS.md).
 - 🐙 **Docker Compose Visual & Topología de Redes:**
   - Árbol topológico ASCII, matriz de dependencias `depends_on`, `up -d` / `down` y edición directa en **Notepad** con `F4`/`e`.
@@ -62,18 +63,18 @@ Al cerrar con `Esc` / `F10` (o volver a pulsar el atajo), regresas de forma limp
 
 ## ⌨️ Atajos de Teclado
 
-### Activación del Supervisor Residente
+### Activación y Persistencia del Supervisor Residente
 
 | Combinación | Notas |
 | :--- | :--- |
-| <kbd>Ctrl</kbd> + <kbd>\\</kbd> | Recomendada en Linux y macOS por SSH |
+| <kbd>Ctrl</kbd> + <kbd>\\</kbd> | Recomendada en Linux y macOS por SSH (oculta y reanuda en la misma pantalla) |
 | <kbd>F12</kbd> | Alternativa directa (en macOS puede requerir `Fn+F12`) |
-| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Espacio</kbd> | Clásica estilo Borland SideKick (según terminal) |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Espacio</kbd> | Alternativa clásica según terminal |
 | <kbd>Ctrl</kbd> + <kbd>]</kbd> o <kbd>Ctrl</kbd> + <kbd>Espacio</kbd> | Triggers alternativos |
-| <kbd>Esc</kbd> / <kbd>F10</kbd> | Ocultar menú y volver a la shell |
+| <kbd>Esc</kbd> / <kbd>F10</kbd> | Ocultar menú/contenedores y volver a la shell (conserva estado en memoria) |
 | <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Cerrar completamente el supervisor residente |
 
-### Menú Principal (estilo Borland SideKick)
+### Menú Principal
 
 | Tecla | Atajo Alt. | Acción |
 | :--- | :--- | :--- |
@@ -84,8 +85,8 @@ Al cerrar con `Esc` / `F10` (o volver a pulsar el atajo), regresas de forma limp
 | <kbd>F5</kbd> | <kbd>4</kbd> / <kbd>a</kbd> | AutoDoctor (diagnóstico inteligente) |
 | <kbd>F6</kbd> | <kbd>5</kbd> / <kbd>c</kbd> | Docker Compose & Topología |
 | <kbd>F7</kbd> | <kbd>6</kbd> / <kbd>d</kbd> | Información Docker Daemon & Host |
-| <kbd>F10</kbd> | <kbd>Esc</kbd> / <kbd>q</kbd> | Salir / Volver a la shell |
-| <kbd>s</kbd> / <kbd>r</kbd> / <kbd>e</kbd> / <kbd>i</kbd> | | Control rápido daemon OTel (Start/Stop, Restart, Enable, Install) |
+| <kbd>F10</kbd> | <kbd>Esc</kbd> / <kbd>q</kbd> | Ocultar / Volver a la shell |
+| <kbd>s</kbd> / <kbd>r</kbd> / <kbd>e</kbd> / <kbd>p</kbd> / <kbd>i</kbd> | | Control rápido daemon OTel (Start/Stop, Restart, Enable, Puerto, Install) |
 
 ### Panel de Contenedores (`F2`)
 
@@ -100,7 +101,7 @@ Al cerrar con `Esc` / `F10` (o volver a pulsar el atajo), regresas de forma limp
 | <kbd>F7</kbd> | <kbd>p</kbd> / <kbd>7</kbd> | Pausar / Reanudar |
 | <kbd>F8</kbd> | <kbd>x</kbd> / <kbd>8</kbd> | Borrar contenedor (`y` confirmar, `f` forzar) |
 | <kbd>F9</kbd> | <kbd>i</kbd> / <kbd>9</kbd> | Inspect JSON (con scroll) |
-| <kbd>F10</kbd> | <kbd>q</kbd> / <kbd>Esc</kbd> | Salir / Volver a la shell |
+| <kbd>F10</kbd> | <kbd>q</kbd> / <kbd>Esc</kbd> | Ocultar / Volver a la shell (reanuda aquí) |
 | <kbd>n</kbd> / <kbd>a</kbd> / <kbd>c</kbd> / <kbd>o</kbd> / <kbd>d</kbd> / <kbd>m</kbd> | | Notepad / AutoDoctor / Compose / Daemon OTel / Info / Menú |
 
 ---
@@ -118,7 +119,7 @@ dockeretior --notepad /etc/sysconfig/dockeretior
 | :--- | :--- | :--- |
 | <kbd>F1</kbd> | | Ayuda del editor |
 | <kbd>F2</kbd> | <kbd>Ctrl+S</kbd> | Guardar archivo |
-| <kbd>F3</kbd> | <kbd>Ctrl+O</kbd> | Abrir archivo (explorador Norton; <kbd>Tab</kbd> alterna ruta/lista) |
+| <kbd>F3</kbd> | <kbd>Ctrl+O</kbd> | Abrir archivo (explorador de archivos; <kbd>Tab</kbd> alterna ruta/lista) |
 | <kbd>F4</kbd> | | Nuevo documento vacío |
 | <kbd>F5</kbd> | <kbd>Ctrl+F</kbd> | Buscar texto (<kbd>Ctrl+N</kbd> repetir búsqueda) |
 | <kbd>F6</kbd> | | Guardar como... |
@@ -126,7 +127,8 @@ dockeretior --notepad /etc/sysconfig/dockeretior
 | <kbd>F8</kbd> | <kbd>Ctrl+Y</kbd> | Borrar línea actual (y copiarla al portapapeles) |
 | <kbd>F9</kbd> | <kbd>Ctrl+Z</kbd> | Deshacer último cambio (hasta 50 niveles) |
 | <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd> / <kbd>Ctrl+D</kbd> | | Copiar línea / Pegar / Duplicar línea |
-| <kbd>F10</kbd> | <kbd>Esc</kbd> | Salir (pregunta si hay cambios sin guardar) |
+| <kbd>Ctrl+\\</kbd> / <kbd>F12</kbd> | | Volver a la shell **sin cerrar Notepad** (continúas al regresar) |
+| <kbd>F10</kbd> | <kbd>Esc</kbd> | Cerrar Notepad (pregunta si hay cambios sin guardar) |
 
 > Dentro de Notepad, <kbd>Ctrl+C</kbd> copia la línea actual; usa <kbd>Ctrl+Q</kbd> si deseas cerrar por completo el supervisor.
 
@@ -178,7 +180,7 @@ brew services start dockeretior
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.1/dockeretior-darwin-arm64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.2/dockeretior-darwin-arm64.tar.gz
 tar -xzf dockeretior-darwin-arm64.tar.gz
 sudo install -m 755 dockeretior-darwin-arm64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -186,7 +188,7 @@ sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 # sudo xattr -d com.apple.quarantine /usr/local/bin/dockeretior
 
 # Linux Intel (x86_64 / amd64 - estático sin GLIBC)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.1/dockeretior-linux-amd64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.2/dockeretior-linux-amd64.tar.gz
 tar -xzf dockeretior-linux-amd64.tar.gz
 sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor

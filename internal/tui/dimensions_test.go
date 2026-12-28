@@ -12,6 +12,7 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 	"github.com/mario-ezquerro/dockeretior/internal/history"
+	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -146,12 +147,26 @@ func TestDimensionsFit(t *testing.T) {
 	dsConflict.SuggestedAddr = ":8081"
 
 	for _, sz := range testSizes {
-		assertFitsBounds(t, "MainMenu", renderMainMenuView(1, ds, false, report, len(containers), nil, "Ready", sz.w, sz.h), sz.w, sz.h)
-		assertFitsBounds(t, "MainMenuConflict", renderMainMenuView(1, dsConflict, false, report, len(containers), nil, "Puerto ocupado", sz.w, sz.h), sz.w, sz.h)
+		sc := vtscreen.New(sz.w, sz.h)
+		_, _ = sc.Write([]byte("\x1b[32muser@srv:~$\x1b[0m docker ps\r\n"))
+		_, _ = sc.Write([]byte("CONTAINER ID   IMAGE          STATUS        NAMES\r\n"))
+		_, _ = sc.Write([]byte("a1b2c3d4e5f6   nginx:alpine   Up 2 hours    web-ñ-界\r\n"))
+		bg := sc.Snapshot()
+
+		assertFitsBounds(t, "MainMenu", renderMainMenuView(1, ds, false, report, len(containers), nil, "Ready", false, nil, sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "MainMenuConflict", renderMainMenuView(1, dsConflict, false, report, len(containers), nil, "Puerto ocupado", false, nil, sz.w, sz.h), sz.w, sz.h)
+		overlayOut := renderMainMenuView(1, ds, false, report, len(containers), nil, "", true, bg, sz.w, sz.h)
+		assertFitsBounds(t, "MainMenuOverlay", overlayOut, sz.w, sz.h)
+		if !strings.Contains(overlayOut, "docker ps") {
+			t.Errorf("[MainMenuOverlay %dx%d] expected live shell text 'docker ps' visible behind floating menu", sz.w, sz.h)
+		}
+
 		hdr := ncFillSpan(" DOCKERETIOR ", sz.w, ncTopBarStyle)
 		ftr := RenderNCFunctionBar([]BottomBarItem{{Key: "Esc", Label: "Volver"}}, sz.w)
 		assertFitsBounds(t, "MainMenuHelp", fitModalFrameBg(hdr, RenderHelpModal(sz.w), ftr, sz.w, sz.h, NCBlack), sz.w, sz.h)
+		assertFitsBounds(t, "MainMenuOverlayHelp", fitModalFrameOverlay(RenderHelpModal(sz.w), ftr, bg, sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "PortModal", fitModalFrameBg(hdr, renderPortModal("Puerto :8080 ocupado por otro proceso. Elige otro puerto libre:", "8081", sz.w), ftr, sz.w, sz.h, NCBlue), sz.w, sz.h)
+		assertFitsBounds(t, "MainMenuOverlayPortModal", fitModalFrameOverlay(renderPortModal("Puerto :8080 ocupado:", "8081", sz.w), ftr, bg, sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "DaemonLogs", renderDaemonView(ds, false, 0, longLog, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "DaemonConflict", renderDaemonView(dsConflict, false, 0, longLog, 0, "Conflicto", sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "DaemonMetrics", renderDaemonView(ds, false, 1, longMetrics, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)

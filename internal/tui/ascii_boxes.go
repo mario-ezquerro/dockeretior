@@ -77,7 +77,7 @@ func DrawASCIIBox(title string, lines []string, width int, targetHeight int, tit
 	return topLine + "\n" + strings.Join(middleLines, "\n") + "\n" + bottomLine
 }
 
-// DrawDoubleBox renders an authentic Norton Commander / Borland SideKick double-border window.
+// DrawDoubleBox renders a classic double-border floating window.
 // Any line equal to ncDividerSentinel renders a horizontal divider (╟───...───╢).
 func DrawDoubleBox(title string, lines []string, width int, targetHeight int, titleColor, borderColor, bgColor lipgloss.Color) string {
 	if width < 10 {
@@ -150,7 +150,7 @@ func DrawDoubleBox(title string, lines []string, width int, targetHeight int, ti
 	return topLine + "\n" + strings.Join(middleLines, "\n") + "\n" + bottomLine
 }
 
-// RenderProgressBar generates a colored horizontal bar gauge using Norton Commander colors.
+// RenderProgressBar generates a colored horizontal bar gauge using classic DOS colors.
 func RenderProgressBar(percent float64, barWidth int) string {
 	if barWidth < 5 {
 		barWidth = 8

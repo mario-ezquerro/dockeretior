@@ -9,10 +9,11 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"github.com/mattn/go-runewidth"
 )
 
-// renderContainersDashboard renders the Norton Commander split-screen view:
+// renderContainersDashboard renders the classic split-screen view:
 // container list on the left and 4 metric panels on the right, all on NCBlue.
 func renderContainersDashboard(
 	containers []types.Container,
@@ -49,7 +50,7 @@ func renderContainersDashboard(
 		}
 	}
 
-	// 1. Top Norton Commander Bar
+	// 1. Top Status Bar
 	runningCount := 0
 	stoppedCount := 0
 	for _, c := range containers {
@@ -198,6 +199,48 @@ func fitModalFrameBg(headerLine, modal, bottomBar string, width, height int, bg 
 	lines = append(lines, padOrTruncateBg(bottomBar, width, NCBlack))
 
 	return strings.Join(lines[:height], "\n")
+}
+
+// fitModalFrameOverlay centers modal directly over a live shell snapshot (rows 0..height-2),
+// placing bottomBar on the last row. Falls back to fitModalFrameBg when bg is nil.
+func fitModalFrameOverlay(modal, bottomBar string, bg *vtscreen.Snapshot, width, height int) string {
+	if bg == nil {
+		hdr := ncFillSpan(" DOCKERETIOR v1.5.2 ", width, ncTopBarStyle)
+		return fitModalFrameBg(hdr, modal, bottomBar, width, height, NCBlack)
+	}
+	canvasH := height - 1
+	if canvasH < 1 {
+		canvasH = 1
+	}
+	modalLines := strings.Split(modal, "\n")
+	topMargin := (canvasH - len(modalLines)) / 2
+	if topMargin < 0 {
+		topMargin = 0
+	}
+
+	out := make([]string, 0, height)
+	for y := 0; y < canvasH; y++ {
+		mIdx := y - topMargin
+		if mIdx < 0 || mIdx >= len(modalLines) {
+			out = append(out, bg.RenderRange(y, 0, width))
+			continue
+		}
+		ml := modalLines[mIdx]
+		visW := visibleWidth(ml)
+		leftPad := 0
+		if visW < width {
+			leftPad = (width - visW) / 2
+		}
+		if visW >= width {
+			out = append(out, padOrTruncateBg(ml, width, NCBlue))
+			continue
+		}
+		left := bg.RenderRange(y, 0, leftPad)
+		right := bg.RenderRange(y, leftPad+visW, width)
+		out = append(out, left+ml+right)
+	}
+	out = append(out, padOrTruncateBg(bottomBar, width, NCBlack))
+	return strings.Join(out[:height], "\n")
 }
 
 func renderContainersTableLines(containers []types.Container, cursor int, width int, targetLines int) []string {

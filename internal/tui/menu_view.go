@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
+	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -35,6 +36,8 @@ func renderMainMenuView(
 	containerCount int,
 	dockerErr error,
 	statusMsg string,
+	supervisorMode bool,
+	bg *vtscreen.Snapshot,
 	width int,
 	height int,
 ) string {
@@ -45,33 +48,11 @@ func renderMainMenuView(
 		height = 24
 	}
 
-	// 1. Top Norton Commander / SideKick status bar
-	otelShort := "Off"
-	if daemonBusy {
-		otelShort = "Busy"
-	} else if ds.Active && ds.HealthOK {
-		otelShort = "ON"
-	} else if ds.Active {
-		otelShort = ds.ActiveState
-	} else if ds.PortOccupied {
-		otelShort = "OCUPADO"
-	}
+	// Build centered floating blue popup box
 	addr := ds.ListenAddr
 	if addr == "" {
 		addr = ":8080"
 	}
-	dockerPart := fmt.Sprintf("Docker: %d cont.", containerCount)
-	if dockerErr != nil {
-		dockerPart = "Docker: offline"
-	}
-	healthPart := ""
-	if healthReport != nil {
-		healthPart = fmt.Sprintf(" │ Salud: %d/100", healthReport.HealthScore)
-	}
-	topText := fmt.Sprintf(" DOCKERETIOR v1.5 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
-	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
-
-	// 2. Centered SideKick popup box inside black backdrop
 	boxW := min(54, width-4)
 	if boxW < 38 {
 		boxW = 38
@@ -89,6 +70,8 @@ func renderMainMenuView(
 		itemLabel := item.Label
 		if i == 3 && addr != ":8080" {
 			itemLabel = fmt.Sprintf("Daemon OpenTelemetry (%s)", addr)
+		} else if i == 7 && supervisorMode {
+			itemLabel = "Ocultar / Volver a la Shell"
 		}
 		lblAvail := innerW - 3 - 2 - runewidth.StringWidth(hCol) - 2
 		if lblAvail < 12 {
@@ -113,13 +96,13 @@ func renderMainMenuView(
 		}
 	}
 
-	// Horizontal divider + compact live OTel daemon summary & shortcuts
+	// Divider + compact live telemetry / Docker / health summary
 	boxLines = append(boxLines, ncDividerSentinel)
 
-	daemonState := "■ inactive"
+	daemonState := "■ off"
 	stateStyle := ncRedStyle
 	if daemonBusy {
-		daemonState = "⚡ ejecutando..."
+		daemonState = "⚡ ..."
 		stateStyle = ncYellowStyle
 	} else if ds.Active && ds.HealthOK {
 		daemonState = "● active"
@@ -131,9 +114,21 @@ func renderMainMenuView(
 		daemonState = "▲ ocupado"
 		stateStyle = ncYellowStyle
 	}
-	extra := ""
+
+	var extra string
 	if ds.PortOccupied && ds.SuggestedAddr != "" {
 		extra = fmt.Sprintf(" (libre %s)", ds.SuggestedAddr)
+	} else if bg != nil {
+		// In overlay mode (no top bar), show Docker count & health score inside the floating box.
+		dockInfo := fmt.Sprintf(" │ %dc", containerCount)
+		if dockerErr != nil {
+			dockInfo = " │ offline"
+		}
+		healthInfo := ""
+		if healthReport != nil {
+			healthInfo = fmt.Sprintf(" │ %d/100", healthReport.HealthScore)
+		}
+		extra = dockInfo + healthInfo
 	} else {
 		enLabel := "disabled"
 		if ds.Enabled {
@@ -161,10 +156,85 @@ func renderMainMenuView(
 		fKeyStyle.Render("[i]") + labelStyle.Render("Inst")
 	boxLines = append(boxLines, padOrTruncateBg(daemonLine2, innerW, NCBlue))
 
-	popupRaw := DrawDoubleBox("DOCKERETIOR v1.5", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
+	popupRaw := DrawDoubleBox("DOCKERETIOR v1.5.2", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
 	popupLines := strings.Split(popupRaw, "\n")
 
-	// Render centered on NCBlack backdrop with optional subtle drop shadow
+	// Status/hint line + classic bottom function-key strip
+	hintText := " ↑↓-Mover  Enter/F1-F7-Elegir  s/r/e/p/i-Daemon  Esc-Salir  Ctrl+Q-Cerrar"
+	if supervisorMode {
+		hintText = " ↑↓-Mover  Enter/F1-F7-Elegir  s/r/e/p/i-Daemon  Esc/Ctrl+\\-Ocultar  Ctrl+Q-Salir"
+	}
+	if statusMsg != "" {
+		hintText = " ⚡ " + statusMsg
+	}
+	statusLine := ncFillSpan(hintText, width, ncStatusBarStyle)
+
+	fnBar := RenderNCFunctionBar([]BottomBarItem{
+		{Key: "F1", Label: "Ayuda"},
+		{Key: "F2", Label: "Conten"},
+		{Key: "F3", Label: "Notepad"},
+		{Key: "F4", Label: "Daemon"},
+		{Key: "F5", Label: "Doctor"},
+		{Key: "F6", Label: "Compose"},
+		{Key: "F7", Label: "Info"},
+		{Key: "F10", Label: "Salir"},
+	}, width)
+
+	// Mode A: Transparent overlay directly over the live shell snapshot (rows 0..height-3).
+	if bg != nil {
+		canvasH := height - 2
+		if canvasH < 10 {
+			canvasH = 10
+		}
+		leftMargin := (width - boxW) / 2
+		if leftMargin < 0 {
+			leftMargin = 0
+		}
+		topMargin := (canvasH - len(popupLines)) / 2
+		if topMargin < 0 {
+			topMargin = 0
+		}
+
+		out := make([]string, 0, height)
+		for y := 0; y < canvasH; y++ {
+			pIdx := y - topMargin
+			if pIdx < 0 || pIdx >= len(popupLines) {
+				out = append(out, bg.RenderRange(y, 0, width))
+				continue
+			}
+			left := bg.RenderRange(y, 0, leftMargin)
+			right := bg.RenderRange(y, leftMargin+boxW, width)
+			out = append(out, left+popupLines[pIdx]+right)
+		}
+		out = append(out, statusLine, fnBar)
+		for len(out) < height {
+			out = append(out, strings.Repeat(" ", width))
+		}
+		return strings.Join(out[:height], "\n")
+	}
+
+	// Mode B: Direct standalone TUI mode (no underlying shell snapshot).
+	otelShort := "Off"
+	if daemonBusy {
+		otelShort = "Busy"
+	} else if ds.Active && ds.HealthOK {
+		otelShort = "ON"
+	} else if ds.Active {
+		otelShort = ds.ActiveState
+	} else if ds.PortOccupied {
+		otelShort = "OCUPADO"
+	}
+	dockerPart := fmt.Sprintf("Docker: %d cont.", containerCount)
+	if dockerErr != nil {
+		dockerPart = "Docker: offline"
+	}
+	healthPart := ""
+	if healthReport != nil {
+		healthPart = fmt.Sprintf(" │ Salud: %d/100", healthReport.HealthScore)
+	}
+	topText := fmt.Sprintf(" DOCKERETIOR v1.5.2 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
+	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
+
 	bodyHeight := height - 3 // header(1) + status(1) + fnBar(1)
 	if bodyHeight < 10 {
 		bodyHeight = 10
@@ -221,29 +291,10 @@ func renderMainMenuView(
 		bodyOut = append(bodyOut, blankRow)
 	}
 
-	// 3. Status/hint bar (NCBlue) + Norton Commander Function-Key Bar
-	hintText := " ↑↓-Mover  Enter/F1-F7-Elegir  s/r/e/p/i-Daemon  Esc-Salir  Ctrl+Q-Cerrar"
-	if statusMsg != "" {
-		hintText = " ⚡ " + statusMsg
-	}
-	statusLine := ncFillSpan(hintText, width, ncStatusBarStyle)
-
-	fnBar := RenderNCFunctionBar([]BottomBarItem{
-		{Key: "F1", Label: "Ayuda"},
-		{Key: "F2", Label: "Conten"},
-		{Key: "F3", Label: "Notepad"},
-		{Key: "F4", Label: "Daemon"},
-		{Key: "F5", Label: "Doctor"},
-		{Key: "F6", Label: "Compose"},
-		{Key: "F7", Label: "Info"},
-		{Key: "F10", Label: "Salir"},
-	}, width)
-
 	out := make([]string, 0, height)
 	out = append(out, headerLine)
 	out = append(out, bodyOut[:bodyHeight]...)
-	out = append(out, statusLine)
-	out = append(out, fnBar)
+	out = append(out, statusLine, fnBar)
 	for len(out) < height {
 		out = append(out, blankRow)
 	}

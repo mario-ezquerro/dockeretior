@@ -8,7 +8,7 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// renderComposeView renders the directory browser and visual topology tree in Norton Commander style.
+// renderComposeView renders the directory browser and visual topology tree in the classic blue style.
 func renderComposeView(
 	currentDir string,
 	entries []compose.FileEntry,

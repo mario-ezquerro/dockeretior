@@ -1,7 +1,7 @@
 Name:           dockeretior
-Version:        1.5.1
+Version:        1.5.2
 Release:        1%{?dist}
-Summary:        Docker & Compose TUI (Norton/SideKick style) with Notepad, AutoDoctor and OpenTelemetry/Prometheus Exporter
+Summary:        Docker & Compose TUI with Notepad, AutoDoctor and OpenTelemetry/Prometheus Exporter
 License:        MIT
 URL:            https://github.com/mario-ezquerro/dockeretior
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
@@ -16,7 +16,7 @@ Requires:       systemd
 %description
 Dockeretior (alias dockereitor) unifica en un único binario Go estático:
 - Supervisor PTY residente por defecto en sesiones SSH (/etc/profile.d/zz-dockeretior.sh).
-- Menú centrado estilo Borland SideKick con colores clásicos de Norton Commander y teclas F1-F10.
+- Menú flotante centrado sobre la shell con paleta clásica azul de 16 colores y teclas F1-F10.
 - Editor de texto integrado Notepad (F1-F10, explorador de ficheros, búsqueda y deshacer).
 - Panel TUI para Docker y Docker Compose con AutoDoctor.
 - Daemon OpenTelemetry/Prometheus sin web UI en el puerto de cAdvisor (:8080/metrics).
@@ -56,14 +56,19 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %config(noreplace) %{_sysconfdir}/profile.d/zz-dockeretior.sh
 
 %changelog
+* Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.5.2-1
+- Menú flotante superpuesto directamente sobre el texto real de la shell (sin borrar el fondo)
+- Conserva el estado completo de la TUI y del editor Notepad al ocultar y volver a activar
+- Limpieza de referencias a marcas de terceros en textos, ayuda y documentación
+
 * Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.5.1-1
 - Detección y cambio automático/interactivo de puerto cuando :8080 está ocupado
 - Nuevas opciones CLI --port-telemetry, --port-telemetri, --auto-port, --daemon-ctl set-port y --help en español
-- Modal Norton Commander [p] en la TUI para cambiar el puerto de telemetría
+- Modal interactivo [p] en la TUI para cambiar el puerto de telemetría
 
 * Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.5.0-1
 - Modo residente por defecto en sesiones SSH interactivas (/etc/profile.d/zz-dockeretior.sh)
-- Tema Norton Commander de 16 colores y menú principal centrado estilo Borland SideKick (F1-F10)
+- Paleta clásica DOS de 16 colores y menú principal centrado (F1-F10)
 - Editor de texto integrado Notepad con teclas de función F1-F10 y persistencia en supervisor
 
 * Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.4.1-1

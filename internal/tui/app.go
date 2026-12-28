@@ -18,6 +18,7 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 	"github.com/mario-ezquerro/dockeretior/internal/telemetry"
+	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"golang.org/x/term"
 )
 
@@ -108,13 +109,14 @@ type daemonPreviewMsg struct {
 	err  error
 }
 
-// AppOptions configures initial view, supervisor mode, Notepad state, and injectable controllers.
+// AppOptions configures initial view, supervisor mode, Notepad state, backdrop snapshot, and injectable controllers.
 type AppOptions struct {
 	SupervisorMode    bool
 	StartInContainers bool
 	StartInNotepad    bool
 	NotepadFile       string
 	SharedNotepad     *NotepadModel
+	Background        *vtscreen.Snapshot
 	DaemonController  daemon.Controller
 	DisableAutoAlerts bool
 }
@@ -165,6 +167,7 @@ type AppModel struct {
 	portInput          []rune
 	portAutoStart      bool
 	portModalReason    string
+	bgSnapshot         *vtscreen.Snapshot
 	err                error
 	width              int
 	height             int
@@ -178,6 +181,26 @@ func (m AppModel) ShouldExitSupervisor() bool {
 // Notepad returns the active Notepad buffer pointer so supervisors can preserve it across toggles.
 func (m AppModel) Notepad() *NotepadModel {
 	return m.notepad
+}
+
+// ResumeForOverlay updates transient overlay metadata (shell snapshot, terminal size, cwd)
+// while preserving the entire active view, cursors, scrolls, modals, and Notepad buffer.
+func (m AppModel) ResumeForOverlay(currentDir string, bg *vtscreen.Snapshot, width, height int) AppModel {
+	m.bgSnapshot = bg
+	m.fullExitRequested = false
+	if width > 0 {
+		m.width = width
+	}
+	if height > 0 {
+		m.height = height
+	}
+	if currentDir != "" {
+		m.currentDir = currentDir
+		if m.notepad != nil {
+			m.notepad.SetBaseDir(currentDir)
+		}
+	}
+	return m
 }
 
 // NewApp creates a new AppModel opening on the first-level main menu.
@@ -250,6 +273,7 @@ func NewAppWithOptions(cli docker.API, initialDir string, opts AppOptions) AppMo
 		composeEntries:     entries,
 		notepad:            np,
 		exitOnNotepadClose: exitOnNotepadClose,
+		bgSnapshot:         opts.Background,
 		width:              w,
 		height:             h,
 	}
@@ -291,12 +315,15 @@ func NewAppWithOptions(cli docker.API, initialDir string, opts AppOptions) AppMo
 }
 
 func (m AppModel) Init() tea.Cmd {
-	return tea.Batch(
+	cmds := []tea.Cmd{
 		m.tickCmd(),
 		m.fetchSelectedMetricsCmd(),
-		m.runAuditCmd(),
 		m.refreshDaemonStatusCmd(),
-	)
+	}
+	if m.healthReport == nil {
+		cmds = append(cmds, m.runAuditCmd())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m AppModel) tickCmd() tea.Cmd {
@@ -1446,21 +1473,19 @@ func (m AppModel) View() string {
 		if m.showPortModal {
 			w := max(50, m.width)
 			h := max(15, m.height)
-			hdr := ncFillSpan(" DOCKERETIOR v1.5 │ Puerto de Telemetría ", w, ncTopBarStyle)
 			ftr := RenderNCFunctionBar([]BottomBarItem{
 				{Key: "Enter", Label: "Aplicar"},
 				{Key: "Esc", Label: "Cancelar"},
 			}, w)
-			return fitModalFrameBg(hdr, renderPortModal(m.portModalReason, string(m.portInput), w), ftr, w, h, NCBlack)
+			return fitModalFrameOverlay(renderPortModal(m.portModalReason, string(m.portInput), w), ftr, m.bgSnapshot, w, h)
 		}
 		if m.showHelp {
 			w := max(50, m.width)
 			h := max(15, m.height)
-			hdr := ncFillSpan(" DOCKERETIOR v1.5 │ Ayuda y Atajos ", w, ncTopBarStyle)
 			ftr := RenderNCFunctionBar([]BottomBarItem{
 				{Key: "Esc/F1", Label: "Cerrar Ayuda"},
 			}, w)
-			return fitModalFrameBg(hdr, RenderHelpModal(w), ftr, w, h, NCBlack)
+			return fitModalFrameOverlay(RenderHelpModal(w), ftr, m.bgSnapshot, w, h)
 		}
 		return renderMainMenuView(
 			m.menuCursor,
@@ -1470,6 +1495,8 @@ func (m AppModel) View() string {
 			len(m.containers),
 			m.err,
 			m.statusMsg,
+			m.supervisorMode,
+			m.bgSnapshot,
 			m.width,
 			m.height,
 		)

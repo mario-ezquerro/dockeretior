@@ -27,10 +27,11 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 	"github.com/mario-ezquerro/dockeretior/internal/telemetry"
 	"github.com/mario-ezquerro/dockeretior/internal/tui"
+	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"golang.org/x/term"
 )
 
-const appVersion = "1.5.1"
+const appVersion = "1.5.2"
 
 const (
 	sshBlockStart = "# >>> dockeretior ssh >>>"
@@ -241,7 +242,8 @@ type Supervisor struct {
 	tuiProgram *tea.Program
 	tuiInput   *chanReader
 	tuiDone    chan struct{}
-	notepad    *tui.NotepadModel
+	savedModel *tui.AppModel
+	screen     *vtscreen.Screen
 	dockerAPI  docker.API
 	daemonCtl  daemon.Controller
 	cmd        *exec.Cmd
@@ -407,7 +409,7 @@ func runSSHDisable() error {
 func printHelpUsage() {
 	out := flag.CommandLine.Output()
 	fmt.Fprintf(out, `dockeretior v%s (alias: dockereitor)
-Supervisor residente SSH estilo Borland SideKick / Norton Commander con editor Notepad,
+Supervisor residente SSH con menú flotante sobre tu shell, editor Notepad integrado,
 AutoDoctor, Docker Compose visual y daemon OpenTelemetry/Prometheus headless.
 
 USO:
@@ -452,7 +454,7 @@ VARIABLES DE ENTORNO:
 
 EJEMPLOS:
   dockeretior                                     # Residente SSH/PTY (Ctrl+\, F12, Ctrl+Alt+Espacio)
-  dockeretior --tui                               # Menú SideKick directo
+  dockeretior --tui                               # Menú principal directo
   dockeretior --notepad /etc/docker/daemon.json   # Editar fichero con Notepad
   dockeretior --daemon --port-telemetri 9090      # Exportador OTel/Prometheus en :9090/metrics
   dockeretior --daemon --port-telemetry 8080 --auto-port=false
@@ -500,7 +502,7 @@ func main() {
 	}
 
 	if *versionFlag {
-		fmt.Printf("dockeretior v%s (SideKick/Norton TUI, Notepad, AutoDoctor, Compose & OpenTelemetry Exporter)\n", appVersion)
+		fmt.Printf("dockeretior v%s (TUI Residente, Notepad, AutoDoctor, Compose & OpenTelemetry Exporter)\n", appVersion)
 		return
 	}
 
@@ -907,8 +909,14 @@ func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell
 	}
 	defer func() { _ = term.Restore(int(os.Stdin.Fd()), oldState) }()
 
+	initW, initH, sizeErr := term.GetSize(int(os.Stdout.Fd()))
+	if sizeErr != nil || initW <= 0 || initH <= 0 {
+		initW, initH = 80, 24
+	}
+
 	sup := &Supervisor{
 		ptmx:      ptmx,
+		screen:    vtscreen.New(initW, initH),
 		dockerAPI: dockerAPI,
 		daemonCtl: daemonCtl,
 		cmd:       cmd,
@@ -928,7 +936,8 @@ func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell
 					return
 				}
 				_ = pty.InheritSize(os.Stdin, ptmx)
-				if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+				if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 && h > 0 {
+					sup.screen.Resize(w, h)
 					sup.mu.Lock()
 					inMenu := sup.inMenu
 					p := sup.tuiProgram
@@ -942,13 +951,14 @@ func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell
 	}()
 	sigChan <- syscall.SIGWINCH
 
-	// Retro Norton Commander / Borland SideKick startup banner
+	// Startup banner (also recorded in screen mirror so initial overlay preserves it)
 	welcomeBanner := fmt.Sprintf(
-		"\r\n\x1b[1;33;44m ╔══ DOCKERETIOR v%s RESIDENTE (SIDEKICK / NORTON) ══╗ \x1b[0m\r\n"+
+		"\r\n\x1b[1;33;44m ╔══ DOCKERETIOR v%s RESIDENTE ══╗ \x1b[0m\r\n"+
 			"\x1b[1;30;46m Hotkey: [Ctrl+\\] / [F12] / [Ctrl+Alt+Espacio] \x1b[0m "+
-			"\x1b[36mVolver: Esc/F10 │ Cerrar todo: Ctrl+Q o 'exit'\x1b[0m\r\n",
+			"\x1b[36mOcultar (residente): Esc/F10/Hotkey │ Cerrar todo: Ctrl+Q o 'exit'\x1b[0m\r\n",
 		appVersion,
 	)
+	_, _ = sup.screen.Write([]byte(welcomeBanner))
 	os.Stdout.WriteString(welcomeBanner)
 
 	go func() {
@@ -959,6 +969,8 @@ func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell
 				sup.requestShutdown("")
 				return
 			}
+			// Always mirror live PTY output so the backdrop stays fresh across toggles.
+			_, _ = sup.screen.Write(buf[:n])
 			sup.mu.Lock()
 			inMenu := sup.inMenu
 			sup.mu.Unlock()
@@ -1032,11 +1044,11 @@ loop:
 	sup.mu.Unlock()
 
 	if wasInMenu {
-		if tuiIn != nil {
-			_ = tuiIn.Close()
-		}
 		if p != nil {
 			p.Quit()
+		}
+		if tuiIn != nil {
+			_ = tuiIn.Close()
 		}
 		if tuiDone != nil {
 			select {
@@ -1062,18 +1074,30 @@ func (s *Supervisor) toggle() {
 			pid = s.cmd.Process.Pid
 		}
 		currentDir := compose.GetProcessCwd(pid)
-		sharedNP := s.notepad
+		w, h, sizeErr := term.GetSize(int(os.Stdout.Fd()))
+		if sizeErr != nil || w <= 0 || h <= 0 {
+			w, h = 80, 24
+		}
+		s.screen.Resize(w, h)
+		bgSnap := s.screen.Snapshot()
+
+		var initialModel tui.AppModel
+		if s.savedModel != nil {
+			initialModel = s.savedModel.ResumeForOverlay(currentDir, bgSnap, w, h)
+		} else {
+			initialModel = tui.NewAppWithOptions(s.dockerAPI, currentDir, tui.AppOptions{
+				SupervisorMode:   true,
+				DaemonController: s.daemonCtl,
+				Background:       bgSnap,
+			})
+		}
 
 		os.Stdout.WriteString("\x1b[?1049h\x1b[H")
 
 		reader := newChanReader(64)
 		done := make(chan struct{})
 		p := tea.NewProgram(
-			tui.NewAppWithOptions(s.dockerAPI, currentDir, tui.AppOptions{
-				SupervisorMode:   true,
-				SharedNotepad:    sharedNP,
-				DaemonController: s.daemonCtl,
-			}),
+			initialModel,
 			tea.WithInput(reader),
 			tea.WithOutput(os.Stdout),
 		)
@@ -1082,12 +1106,10 @@ func (s *Supervisor) toggle() {
 		s.tuiDone = done
 		s.mu.Unlock()
 
-		if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
-			go func(prog *tea.Program, width, height int) {
-				time.Sleep(20 * time.Millisecond)
-				prog.Send(tea.WindowSizeMsg{Width: width, Height: height})
-			}(p, w, h)
-		}
+		go func(prog *tea.Program, width, height int) {
+			time.Sleep(20 * time.Millisecond)
+			prog.Send(tea.WindowSizeMsg{Width: width, Height: height})
+		}(p, w, h)
 
 		go func(prog *tea.Program, inp *chanReader, d chan struct{}) {
 			defer close(d)
@@ -1097,8 +1119,9 @@ func (s *Supervisor) toggle() {
 			appModel, ok := finalModel.(tui.AppModel)
 
 			s.mu.Lock()
-			if ok && appModel.Notepad() != nil {
-				s.notepad = appModel.Notepad()
+			if ok {
+				saved := appModel
+				s.savedModel = &saved
 			}
 			if s.tuiProgram == prog {
 				if s.inMenu {
@@ -1131,9 +1154,7 @@ func (s *Supervisor) toggle() {
 	s.tuiDone = nil
 	s.mu.Unlock()
 
-	if inp != nil {
-		_ = inp.Close()
-	}
+	// Call Quit() first so Bubble Tea exits cleanly via QuitMsg and returns finalModel to save state.
 	if p != nil {
 		p.Quit()
 	}
@@ -1142,6 +1163,9 @@ func (s *Supervisor) toggle() {
 		case <-done:
 		case <-time.After(500 * time.Millisecond):
 		}
+	}
+	if inp != nil {
+		_ = inp.Close()
 	}
 	os.Stdout.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
 }
