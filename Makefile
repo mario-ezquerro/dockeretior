@@ -2,7 +2,7 @@ BINARY_NAME=dockeretior
 BUILD_DIR=bin
 DIST_DIR=dist
 INSTALL_PATH=/usr/local/bin
-VERSION=1.4.0
+VERSION=1.4.1
 
 .PHONY: all build clean install run daemon tidy test test-race rpm
 
@@ -14,7 +14,7 @@ tidy:
 build: tidy
 	@mkdir -p $(BUILD_DIR)
 	@echo "==> Compilando $(BINARY_NAME)..."
-	go build -ldflags="-s -w" -o $(BUILD_DIR)/$(BINARY_NAME) ./cmd/dockeretior
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o $(BUILD_DIR)/$(BINARY_NAME) ./cmd/dockeretior
 
 install: build
 	@echo "==> Instalando $(BINARY_NAME) (y alias dockereitor) en $(INSTALL_PATH)..."

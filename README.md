@@ -153,7 +153,7 @@ Detecta automáticamente **Docker Desktop**, **OrbStack**, **Colima** y `DOCKER_
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.4.0/dockeretior-darwin-arm64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.4.1/dockeretior-darwin-arm64.tar.gz
 tar -xzf dockeretior-darwin-arm64.tar.gz
 sudo install -m 755 dockeretior-darwin-arm64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -161,7 +161,7 @@ sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 # sudo xattr -d com.apple.quarantine /usr/local/bin/dockeretior
 
 # Linux Intel (x86_64 / amd64)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.4.0/dockeretior-linux-amd64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.4.1/dockeretior-linux-amd64.tar.gz
 tar -xzf dockeretior-linux-amd64.tar.gz
 sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor

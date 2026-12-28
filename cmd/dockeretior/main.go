@@ -26,7 +26,7 @@ import (
 	"golang.org/x/term"
 )
 
-const appVersion = "1.4.0"
+const appVersion = "1.4.1"
 
 // Supported hotkey trigger sequences
 var (

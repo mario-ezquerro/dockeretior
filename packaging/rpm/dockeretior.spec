@@ -1,5 +1,5 @@
 Name:           dockeretior
-Version:        1.4.0
+Version:        1.4.1
 Release:        1%{?dist}
 Summary:        Docker & Compose TUI with AutoDoctor and OpenTelemetry/Prometheus Exporter
 License:        MIT
@@ -24,7 +24,7 @@ Dockeretior (alias dockereitor) unifica en un único binario Go:
 %autosetup -n %{name}-%{version}
 
 %build
-go build -ldflags="-s -w" -o bin/%{name} ./cmd/%{name}
+CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/%{name} ./cmd/%{name}
 
 %install
 install -D -m 0755 bin/%{name} %{buildroot}%{_bindir}/%{name}
@@ -53,6 +53,9 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %config(noreplace) %{_sysconfdir}/sysconfig/dockeretior
 
 %changelog
+* Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.4.1-1
+- Binarios Linux estáticos (CGO_ENABLED=0) sin dependencia de GLIBC_2.32/GLIBC_2.34
+
 * Sun Dec 27 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.4.0-1
 - Daemon OpenTelemetry + Prometheus (:8080/metrics) sin web UI (host + contenedores + AutoDoctor)
 - Menú principal TUI con control de daemon estilo systemctl

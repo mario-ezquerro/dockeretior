@@ -56,14 +56,17 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          # Linux AMD64
-          GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/dockeretior-linux-amd64 ./cmd/dockeretior
-          # Linux ARM64
-          GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o dist/dockeretior-linux-arm64 ./cmd/dockeretior
+          # Linux AMD64 (estático, sin dependencia de GLIBC)
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/dockeretior-linux-amd64 ./cmd/dockeretior
+          # Linux ARM64 (estático, sin dependencia de GLIBC)
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o dist/dockeretior-linux-arm64 ./cmd/dockeretior
           # macOS Intel
-          GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o dist/dockeretior-darwin-amd64 ./cmd/dockeretior
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o dist/dockeretior-darwin-amd64 ./cmd/dockeretior
           # macOS Apple Silicon (M1/M2/M3/M4)
-          GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/dockeretior-darwin-arm64 ./cmd/dockeretior
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/dockeretior-darwin-arm64 ./cmd/dockeretior
+
+          file dist/dockeretior-linux-amd64 | grep -q "statically linked"
+          file dist/dockeretior-linux-arm64 | grep -q "statically linked"
 
           chmod +x packaging/scripts/*.sh
           cp dist/dockeretior-linux-amd64 dist/dockeretior
