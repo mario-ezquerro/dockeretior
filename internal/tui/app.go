@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/system"
 	"github.com/mario-ezquerro/dockeretior/internal/alerts"
@@ -16,6 +17,7 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/telemetry"
 	"golang.org/x/term"
 )
 
@@ -159,6 +161,10 @@ type AppModel struct {
 	disableAutoAlerts  bool
 	notepad            *NotepadModel
 	exitOnNotepadClose bool
+	showPortModal      bool
+	portInput          []rune
+	portAutoStart      bool
+	portModalReason    string
 	err                error
 	width              int
 	height             int
@@ -344,6 +350,109 @@ func (m AppModel) daemonActionCmd(action string) tea.Cmd {
 			status:  ctl.Status(ctx),
 		}
 	}
+}
+
+func (m AppModel) setDaemonPortCmd(rawAddr string, autoStart bool) tea.Cmd {
+	if m.daemonCtl == nil {
+		return nil
+	}
+	ctl := m.daemonCtl
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		msg, err := ctl.SetListenAddr(ctx, rawAddr)
+		if err == nil && autoStart {
+			startMsg, startErr := ctl.Start(ctx)
+			if startErr != nil {
+				err = startErr
+			} else if startMsg != "" {
+				msg = msg + " " + startMsg
+			}
+		}
+		return daemonActionMsg{
+			action:  "set-port",
+			message: msg,
+			err:     err,
+			status:  ctl.Status(ctx),
+		}
+	}
+}
+
+func (m *AppModel) openPortModal(reason, prefill string, autoStart bool) {
+	val := strings.TrimSpace(prefill)
+	if strings.HasPrefix(val, ":") {
+		val = strings.TrimPrefix(val, ":")
+	}
+	if val == "" {
+		val = "8080"
+	}
+	m.portModalReason = reason
+	m.portInput = []rune(val)
+	m.portAutoStart = autoStart
+	m.showPortModal = true
+}
+
+func (m AppModel) updatePortModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := strings.ToLower(msg.String())
+	switch {
+	case msg.Type == tea.KeyEsc || key == "esc":
+		m.showPortModal = false
+		m.portAutoStart = false
+		m.statusMsg = "Cambio de puerto cancelado."
+		return m, nil
+	case msg.Type == tea.KeyBackspace:
+		if len(m.portInput) > 0 {
+			m.portInput = m.portInput[:len(m.portInput)-1]
+		}
+		return m, nil
+	case msg.Type == tea.KeyEnter:
+		raw := strings.TrimSpace(string(m.portInput))
+		norm, err := telemetry.NormalizeListenAddr(raw)
+		if err != nil {
+			m.portModalReason = fmt.Sprintf("❌ %v", err)
+			return m, nil
+		}
+		autoStart := m.portAutoStart
+		m.showPortModal = false
+		m.portAutoStart = false
+		m.daemonBusy = true
+		m.statusMsg = fmt.Sprintf("⚡ Cambiando puerto de telemetría a %s...", norm)
+		return m, m.setDaemonPortCmd(norm, autoStart)
+	case msg.Type == tea.KeyRunes:
+		if len(msg.Runes) > 0 {
+			m.portInput = append(m.portInput, msg.Runes...)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func renderPortModal(reason, input string, width int) string {
+	boxW := min(64, max(44, width-6))
+	innerW := boxW - 4
+	inputStyle := lipgloss.NewStyle().Bold(true).Foreground(NCBlack).Background(NCCyan)
+	curStyle := lipgloss.NewStyle().Bold(true).Foreground(NCBlack).Background(NCYellow)
+	fieldW := min(28, max(12, innerW-10))
+	vis := input
+	if len([]rune(vis)) > fieldW-1 {
+		r := []rune(vis)
+		vis = string(r[len(r)-(fieldW-1):])
+	}
+	pad := fieldW - 1 - visibleWidth(vis)
+	if pad < 0 {
+		pad = 0
+	}
+	field := inputStyle.Render(vis) + curStyle.Render(" ") + inputStyle.Render(makeSpaces(pad))
+
+	lines := []string{
+		ncYellowStyle.Render(truncateString(reason, innerW)),
+		ncDimStyle.Render("Ejemplos: 8081, 9090, 127.0.0.1:9090"),
+		"",
+		ncWhiteStyle.Render("Puerto: ") + field,
+		"",
+		ncDimStyle.Render("[Enter: Aplicar]   [Esc: Cancelar]"),
+	}
+	return DrawDoubleBox("PUERTO TELEMETRÍA", lines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
 }
 
 func (m AppModel) daemonPreviewCmd(tab int) tea.Cmd {
@@ -662,6 +771,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Type == tea.KeyCtrlC {
 			m.fullExitRequested = true
 			return m, tea.Quit
+		}
+		if m.showPortModal {
+			return m.updatePortModal(msg)
 		}
 
 		key := strings.ToLower(msg.String())
@@ -1142,6 +1254,14 @@ func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 	case msg.Type == tea.KeyF7 || key == "f7" || key == "6" || key == "d":
 		return m.activateMenuItem(6)
 	case key == "s":
+		if !m.daemonStatus.Active && m.daemonStatus.PortOccupied {
+			sug := m.daemonStatus.SuggestedAddr
+			if sug == "" {
+				sug = ":8081"
+			}
+			m.openPortModal(fmt.Sprintf("Puerto %s ocupado. Elige otro puerto libre:", m.daemonStatus.ListenAddr), sug, true)
+			return m, nil
+		}
 		action := "start"
 		if m.daemonStatus.Active {
 			action = "stop"
@@ -1149,6 +1269,15 @@ func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		m.daemonBusy = true
 		m.statusMsg = fmt.Sprintf("⚡ Ejecutando %s en daemon OpenTelemetry...", action)
 		return m, m.daemonActionCmd(action)
+	case key == "p":
+		prefill := m.daemonStatus.ListenAddr
+		reason := "Configura el puerto o dirección HTTP de telemetría:"
+		if m.daemonStatus.PortOccupied && m.daemonStatus.SuggestedAddr != "" {
+			prefill = m.daemonStatus.SuggestedAddr
+			reason = fmt.Sprintf("Puerto %s ocupado. Elige otro puerto libre:", m.daemonStatus.ListenAddr)
+		}
+		m.openPortModal(reason, prefill, false)
+		return m, nil
 	case key == "r":
 		m.daemonBusy = true
 		m.statusMsg = "⚡ Reiniciando daemon OpenTelemetry..."
@@ -1218,9 +1347,26 @@ func (m AppModel) updateDaemon(key string) (tea.Model, tea.Cmd) {
 		m.backFromSubView()
 		return m, nil
 	case "s":
+		if !m.daemonStatus.Active && m.daemonStatus.PortOccupied {
+			sug := m.daemonStatus.SuggestedAddr
+			if sug == "" {
+				sug = ":8081"
+			}
+			m.openPortModal(fmt.Sprintf("Puerto %s ocupado. Elige otro puerto libre:", m.daemonStatus.ListenAddr), sug, true)
+			return m, nil
+		}
 		m.daemonBusy = true
 		m.statusMsg = "⚡ Iniciando daemon OpenTelemetry..."
 		return m, m.daemonActionCmd("start")
+	case "p":
+		prefill := m.daemonStatus.ListenAddr
+		reason := "Configura el puerto o dirección HTTP de telemetría:"
+		if m.daemonStatus.PortOccupied && m.daemonStatus.SuggestedAddr != "" {
+			prefill = m.daemonStatus.SuggestedAddr
+			reason = fmt.Sprintf("Puerto %s ocupado. Elige otro puerto libre:", m.daemonStatus.ListenAddr)
+		}
+		m.openPortModal(reason, prefill, false)
+		return m, nil
 	case "x":
 		m.daemonBusy = true
 		m.statusMsg = "⚡ Deteniendo daemon OpenTelemetry..."
@@ -1297,6 +1443,16 @@ func (m AppModel) View() string {
 
 	switch m.state {
 	case viewMenu:
+		if m.showPortModal {
+			w := max(50, m.width)
+			h := max(15, m.height)
+			hdr := ncFillSpan(" DOCKERETIOR v1.5 │ Puerto de Telemetría ", w, ncTopBarStyle)
+			ftr := RenderNCFunctionBar([]BottomBarItem{
+				{Key: "Enter", Label: "Aplicar"},
+				{Key: "Esc", Label: "Cancelar"},
+			}, w)
+			return fitModalFrameBg(hdr, renderPortModal(m.portModalReason, string(m.portInput), w), ftr, w, h, NCBlack)
+		}
 		if m.showHelp {
 			w := max(50, m.width)
 			h := max(15, m.height)
@@ -1323,6 +1479,16 @@ func (m AppModel) View() string {
 		}
 		return ""
 	case viewDaemon:
+		if m.showPortModal {
+			w := max(50, m.width)
+			h := max(15, m.height)
+			hdr := ncFillSpan(" DAEMON OPENTELEMETRY │ Puerto de Telemetría ", w, ncTopBarStyle)
+			ftr := RenderNCFunctionBar([]BottomBarItem{
+				{Key: "Enter", Label: "Aplicar"},
+				{Key: "Esc", Label: "Cancelar"},
+			}, w)
+			return fitModalFrameBg(hdr, renderPortModal(m.portModalReason, string(m.portInput), w), ftr, w, h, NCBlue)
+		}
 		return renderDaemonView(
 			m.daemonStatus,
 			m.daemonBusy,

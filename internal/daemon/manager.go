@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/mario-ezquerro/dockeretior/internal/telemetry"
 )
 
 const (
@@ -25,6 +27,10 @@ const (
 	SystemUnitPath = "/usr/lib/systemd/system/dockeretior.service"
 	// LocalSystemUnitPath is the administrator-installed systemd unit location.
 	LocalSystemUnitPath = "/etc/systemd/system/dockeretior.service"
+	// SystemEnvPath is the standard sysconfig environment file read by systemd.
+	SystemEnvPath = "/etc/sysconfig/dockeretior"
+	// SystemRuntimeAddrPath stores the live bound address under systemd RuntimeDirectory.
+	SystemRuntimeAddrPath = "/run/dockeretior/listen_addr"
 )
 
 // Backend identifies how the telemetry daemon lifecycle is managed.
@@ -57,20 +63,23 @@ func DefaultConfig() Config {
 
 // Status summarizes the live state of the OpenTelemetry daemon.
 type Status struct {
-	Backend       Backend
-	UnitInstalled bool
-	UnitPath      string
-	Active        bool
-	ActiveState   string
-	Enabled       bool
-	EnabledState  string
-	PID           int
-	ListenAddr    string
-	MetricsURL    string
-	HealthOK      bool
-	RawStatus     string
-	RecentLogs    string
-	Summary       string
+	Backend        Backend
+	UnitInstalled  bool
+	UnitPath       string
+	Active         bool
+	ActiveState    string
+	Enabled        bool
+	EnabledState   string
+	PID            int
+	ListenAddr     string
+	ConfiguredAddr string
+	PortOccupied   bool
+	SuggestedAddr  string
+	MetricsURL     string
+	HealthOK       bool
+	RawStatus      string
+	RecentLogs     string
+	Summary        string
 }
 
 // Controller defines lifecycle operations exposed to the TUI and CLI.
@@ -83,6 +92,7 @@ type Controller interface {
 	Disable(ctx context.Context) (string, error)
 	Install(ctx context.Context) (string, error)
 	Uninstall(ctx context.Context) (string, error)
+	SetListenAddr(ctx context.Context, rawAddr string) (string, error)
 	Logs(ctx context.Context, lines int) (string, error)
 	MetricsPreview(ctx context.Context, maxLines int) (string, error)
 	Config() Config
@@ -111,6 +121,57 @@ func DefaultPIDPath() string {
 // DefaultLogPath returns ~/.dockeretior/daemon.log.
 func DefaultLogPath() string {
 	return filepath.Join(configDir(), "daemon.log")
+}
+
+// DefaultAddrPath returns ~/.dockeretior/daemon.addr.
+func DefaultAddrPath() string {
+	return filepath.Join(configDir(), "daemon.addr")
+}
+
+// RuntimeAddrPaths returns candidate runtime address files written by the active daemon.
+func RuntimeAddrPaths() []string {
+	return []string{SystemRuntimeAddrPath, DefaultAddrPath()}
+}
+
+// WriteRuntimeAddr records the live bound telemetry address so CLI/TUI discover auto-fallback ports.
+func WriteRuntimeAddr(addr string) []string {
+	var written []string
+	data := []byte(strings.TrimSpace(addr) + "\n")
+
+	if info, err := os.Stat(filepath.Dir(SystemRuntimeAddrPath)); err == nil && info.IsDir() {
+		if err := os.WriteFile(SystemRuntimeAddrPath, data, 0644); err == nil {
+			written = append(written, SystemRuntimeAddrPath)
+		}
+	}
+	userPath := DefaultAddrPath()
+	if err := os.WriteFile(userPath, data, 0600); err == nil {
+		written = append(written, userPath)
+	}
+	return written
+}
+
+// ClearRuntimeAddr removes previously written runtime address files.
+func ClearRuntimeAddr(paths ...string) {
+	for _, p := range paths {
+		if p != "" {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+// ReadRuntimeAddr returns the first valid listen address found in RuntimeAddrPaths.
+func ReadRuntimeAddr() string {
+	for _, p := range RuntimeAddrPaths() {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		raw := strings.TrimSpace(string(data))
+		if norm, err := telemetry.NormalizeListenAddr(raw); err == nil {
+			return norm
+		}
+	}
+	return ""
 }
 
 // UserUnitPath returns ~/.config/systemd/user/dockeretior.service.
@@ -142,6 +203,65 @@ func LoadConfig(customPath string) Config {
 		cfg.AuditInterval = "60s"
 	}
 	return cfg
+}
+
+func readSysconfigListenAddr(envPath string) string {
+	data, err := os.ReadFile(envPath)
+	if err != nil {
+		return ""
+	}
+	var metricsAddr, telPort string
+	for _, line := range strings.Split(string(data), "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(trim, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		switch k {
+		case "DOCKERETIOR_METRICS_ADDR":
+			metricsAddr = v
+		case "DOCKERETIOR_TELEMETRY_PORT":
+			telPort = v
+		}
+	}
+	if telPort != "" {
+		if norm, err := telemetry.NormalizeListenAddr(telPort); err == nil {
+			return norm
+		}
+	}
+	if metricsAddr != "" {
+		if norm, err := telemetry.NormalizeListenAddr(metricsAddr); err == nil {
+			return norm
+		}
+	}
+	return ""
+}
+
+func updateEnvFileAddr(content, addr string) string {
+	lines := strings.Split(content, "\n")
+	found := false
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "DOCKERETIOR_METRICS_ADDR=") {
+			lines[i] = "DOCKERETIOR_METRICS_ADDR=" + addr
+			found = true
+		} else if strings.HasPrefix(trim, "DOCKERETIOR_TELEMETRY_PORT=") {
+			lines[i] = "# DOCKERETIOR_TELEMETRY_PORT=" + addr
+		}
+	}
+	if !found {
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = append(lines[:len(lines)-1], "DOCKERETIOR_METRICS_ADDR="+addr, "")
+		} else {
+			lines = append(lines, "DOCKERETIOR_METRICS_ADDR="+addr)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // SaveConfig atomically saves daemon config with 0600 permissions.
@@ -202,12 +322,13 @@ func RenderSystemdUnit(execPath string, cfg Config, userMode bool) string {
 		cfg.AuditInterval = "60s"
 	}
 
-	var args []string
-	args = append(args, execPath, "--daemon",
+	args := []string{
+		execPath, "--daemon",
 		"--metrics-addr", cfg.ListenAddr,
 		"--scrape-interval", cfg.ScrapeInterval,
 		"--audit-interval", cfg.AuditInterval,
-	)
+		"--auto-port",
+	}
 	if cfg.OTLPEndpoint != "" {
 		args = append(args, "--otlp-endpoint", cfg.OTLPEndpoint)
 	}
@@ -228,6 +349,8 @@ Documentation=https://github.com/mario-ezquerro/dockeretior
 %s
 [Service]
 Type=simple
+RuntimeDirectory=dockeretior
+RuntimeDirectoryMode=0755
 %sExecStart=%s
 Restart=on-failure
 RestartSec=5s
@@ -244,6 +367,9 @@ func normalizeLocalBaseURL(listenAddr string) string {
 	if addr == "" {
 		addr = ":8080"
 	}
+	if norm, err := telemetry.NormalizeListenAddr(addr); err == nil {
+		addr = norm
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		if strings.HasPrefix(addr, ":") {
@@ -257,7 +383,7 @@ func normalizeLocalBaseURL(listenAddr string) string {
 	return fmt.Sprintf("http://%s", net.JoinHostPort(host, port))
 }
 
-// ProbeHealth verifies that the daemon responds 200 OK on /healthz.
+// ProbeHealth verifies that the endpoint responds 200 OK on /healthz.
 func ProbeHealth(ctx context.Context, listenAddr string) bool {
 	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
@@ -275,6 +401,49 @@ func ProbeHealth(ctx context.Context, listenAddr string) bool {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
 	return resp.StatusCode == http.StatusOK
+}
+
+// ProbeDockeretior verifies that listenAddr is served specifically by dockeretior
+// (avoiding false positives from cAdvisor, Tomcat, or other services on :8080).
+func ProbeDockeretior(ctx context.Context, listenAddr string) bool {
+	base := normalizeLocalBaseURL(listenAddr)
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
+	hasHdr := resp.Header.Get(telemetry.VersionHeader) != ""
+	status := resp.StatusCode
+	_ = resp.Body.Close()
+	if status != http.StatusOK {
+		return false
+	}
+	if hasHdr {
+		return true
+	}
+
+	// Compatibility fallback for older dockeretior versions without X-Dockeretior-Version header.
+	idxCtx, idxCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer idxCancel()
+	idxReq, err := http.NewRequestWithContext(idxCtx, http.MethodGet, base+"/", nil)
+	if err != nil {
+		return false
+	}
+	idxResp, err := client.Do(idxReq)
+	if err != nil {
+		return false
+	}
+	defer idxResp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(idxResp.Body, 256))
+	return idxResp.StatusCode == http.StatusOK && strings.HasPrefix(string(body), "dockeretior OpenTelemetry Exporter")
 }
 
 // FetchMetricsPreview fetches up to maxLines non-empty lines from /metrics.
@@ -316,23 +485,44 @@ type SystemManager struct {
 	cfgPath  string
 	pidPath  string
 	logPath  string
+	envPath  string
 	execPath string
 	cfg      Config
 }
 
 // NewSystemManager creates a SystemManager using default paths and the current executable.
 func NewSystemManager() *SystemManager {
+	return NewSystemManagerWithAddr("")
+}
+
+// NewSystemManagerWithAddr creates a SystemManager optionally overriding the configured listen address.
+func NewSystemManagerWithAddr(overrideAddr string) *SystemManager {
 	execPath, err := os.Executable()
 	if err != nil {
 		execPath = "dockeretior"
 	}
 	cfgPath := DefaultConfigPath()
+	_, cfgExistsErr := os.Stat(cfgPath)
+	cfg := LoadConfig(cfgPath)
+	if cfgExistsErr != nil {
+		if sysAddr := readSysconfigListenAddr(SystemEnvPath); sysAddr != "" {
+			cfg.ListenAddr = sysAddr
+		}
+	}
+	if overrideAddr != "" {
+		if norm, err := telemetry.NormalizeListenAddr(overrideAddr); err == nil {
+			cfg.ListenAddr = norm
+		} else {
+			cfg.ListenAddr = overrideAddr
+		}
+	}
 	return &SystemManager{
 		cfgPath:  cfgPath,
 		pidPath:  DefaultPIDPath(),
 		logPath:  DefaultLogPath(),
+		envPath:  SystemEnvPath,
 		execPath: execPath,
-		cfg:      LoadConfig(cfgPath),
+		cfg:      cfg,
 	}
 }
 
@@ -393,16 +583,18 @@ func (m *SystemManager) runSystemctl(ctx context.Context, backend Backend, args 
 	return strings.TrimSpace(string(out)), err
 }
 
-// Status inspects the daemon's current state, enabled flag, PID, health endpoint, and summary.
+// Status inspects the daemon's current state, enabled flag, PID, port conflict, health endpoint, and summary.
 func (m *SystemManager) Status(ctx context.Context) Status {
 	backend, unitPath := m.detectBackend()
+	effectiveAddr := m.cfg.ListenAddr
 	st := Status{
-		Backend:      backend,
-		UnitPath:     unitPath,
-		ListenAddr:   m.cfg.ListenAddr,
-		MetricsURL:   normalizeLocalBaseURL(m.cfg.ListenAddr) + "/metrics",
-		ActiveState:  "inactive",
-		EnabledState: "disabled",
+		Backend:        backend,
+		UnitPath:       unitPath,
+		ConfiguredAddr: m.cfg.ListenAddr,
+		ListenAddr:     effectiveAddr,
+		MetricsURL:     normalizeLocalBaseURL(effectiveAddr) + "/metrics",
+		ActiveState:    "inactive",
+		EnabledState:   "disabled",
 	}
 
 	switch backend {
@@ -441,20 +633,79 @@ func (m *SystemManager) Status(ctx context.Context) Status {
 			backend, m.pidPath, m.logPath, st.ActiveState, st.PID)
 	}
 
-	st.HealthOK = ProbeHealth(ctx, m.cfg.ListenAddr)
-	if !st.Active && st.HealthOK {
+	// Discover actual runtime address if daemon auto-switched ports.
+	if rtAddr := ReadRuntimeAddr(); rtAddr != "" {
+		if st.Active || ProbeDockeretior(ctx, rtAddr) {
+			st.ListenAddr = rtAddr
+			st.MetricsURL = normalizeLocalBaseURL(rtAddr) + "/metrics"
+		}
+	}
+
+	ownDaemon := ProbeDockeretior(ctx, st.ListenAddr)
+	st.HealthOK = ownDaemon || (st.Active && ProbeHealth(ctx, st.ListenAddr))
+	if !st.Active && ownDaemon {
 		st.ActiveState = "active (externo)"
 		st.Active = true
 	}
 
-	if st.Active && st.HealthOK {
-		st.Summary = fmt.Sprintf("Activo y saludable en %s", st.MetricsURL)
-	} else if st.Active {
-		st.Summary = fmt.Sprintf("Proceso activo (PID %d), esperando /healthz en %s", st.PID, m.cfg.ListenAddr)
-	} else {
+	if !st.Active && !ownDaemon && !telemetry.IsAddrAvailable(st.ListenAddr) {
+		st.PortOccupied = true
+		st.SuggestedAddr, _ = telemetry.FindAvailableAddr(st.ListenAddr, 100)
+	}
+
+	switch {
+	case st.Active && st.HealthOK:
+		if st.ListenAddr != st.ConfiguredAddr {
+			st.Summary = fmt.Sprintf("Activo en %s (fallback desde %s)", st.MetricsURL, st.ConfiguredAddr)
+		} else {
+			st.Summary = fmt.Sprintf("Activo y saludable en %s", st.MetricsURL)
+		}
+	case st.Active:
+		st.Summary = fmt.Sprintf("Proceso activo (PID %d), esperando /healthz en %s", st.PID, st.ListenAddr)
+	case st.PortOccupied:
+		st.Summary = fmt.Sprintf("Puerto %s ocupado por otro proceso (libre: %s)", st.ListenAddr, st.SuggestedAddr)
+	default:
 		st.Summary = "Daemon detenido"
 	}
 	return st
+}
+
+// SetListenAddr persists a new telemetry listen address, syncs systemd/sysconfig when applicable,
+// and restarts the daemon if it was already running.
+func (m *SystemManager) SetListenAddr(ctx context.Context, rawAddr string) (string, error) {
+	norm, err := telemetry.NormalizeListenAddr(rawAddr)
+	if err != nil {
+		return "", err
+	}
+	wasActive := m.Status(ctx).Active
+	m.cfg.ListenAddr = norm
+	if err := SaveConfig(m.cfg, m.cfgPath); err != nil {
+		return "", fmt.Errorf("no se pudo guardar configuración: %w", err)
+	}
+
+	backend, unitPath := m.detectBackend()
+	if backend == BackendSystemdSystem && m.envPath != "" {
+		existing, _ := os.ReadFile(m.envPath)
+		updated := updateEnvFileAddr(string(existing), norm)
+		if os.Geteuid() == 0 {
+			_ = os.WriteFile(m.envPath, []byte(updated), 0644)
+		} else if _, err := exec.LookPath("sudo"); err == nil {
+			cmd := exec.CommandContext(ctx, "sudo", "-n", "tee", m.envPath)
+			cmd.Stdin = strings.NewReader(updated)
+			cmd.Stdout = io.Discard
+			_ = cmd.Run()
+		}
+	} else if backend == BackendSystemdUser && fileExists(unitPath) {
+		_, _ = m.Install(ctx)
+	}
+
+	if wasActive {
+		if _, err := m.Restart(ctx); err != nil {
+			return "", fmt.Errorf("puerto guardado (%s), pero error reiniciando daemon: %w", norm, err)
+		}
+		return fmt.Sprintf("Puerto actualizado a %s y daemon reiniciado.", norm), nil
+	}
+	return fmt.Sprintf("Puerto de telemetría configurado en %s.", norm), nil
 }
 
 // Install writes the systemd unit file (if using systemd) and runs daemon-reload.
@@ -551,6 +802,7 @@ func (m *SystemManager) startProcess() (string, error) {
 		"--metrics-addr", m.cfg.ListenAddr,
 		"--scrape-interval", m.cfg.ScrapeInterval,
 		"--audit-interval", m.cfg.AuditInterval,
+		"--auto-port=true",
 	}
 	if m.cfg.OTLPEndpoint != "" {
 		args = append(args, "--otlp-endpoint", m.cfg.OTLPEndpoint)
@@ -584,12 +836,14 @@ func (m *SystemManager) Stop(ctx context.Context) (string, error) {
 		if err != nil {
 			return out, fmt.Errorf("systemctl stop falló: %w (%s)", err, out)
 		}
+		ClearRuntimeAddr(RuntimeAddrPaths()...)
 		return "Daemon detenido vía " + string(backend), nil
 	}
 
 	pid, alive := readAlivePID(m.pidPath)
 	if !alive {
 		_ = os.Remove(m.pidPath)
+		ClearRuntimeAddr(DefaultAddrPath())
 		return "El daemon ya estaba detenido.", nil
 	}
 	proc, err := os.FindProcess(pid)
@@ -613,6 +867,7 @@ func (m *SystemManager) Stop(ctx context.Context) (string, error) {
 		_ = proc.Signal(syscall.SIGKILL)
 	}
 	_ = os.Remove(m.pidPath)
+	ClearRuntimeAddr(DefaultAddrPath())
 	return fmt.Sprintf("Daemon detenido (PID %d).", pid), nil
 }
 
@@ -697,7 +952,11 @@ func (m *SystemManager) Logs(ctx context.Context, lines int) (string, error) {
 
 // MetricsPreview fetches live Prometheus exposition output from the running daemon.
 func (m *SystemManager) MetricsPreview(ctx context.Context, maxLines int) (string, error) {
-	return FetchMetricsPreview(ctx, m.cfg.ListenAddr, maxLines)
+	addr := m.cfg.ListenAddr
+	if rt := ReadRuntimeAddr(); rt != "" && ProbeDockeretior(ctx, rt) {
+		addr = rt
+	}
+	return FetchMetricsPreview(ctx, addr, maxLines)
 }
 
 func readAlivePID(pidPath string) (int, bool) {

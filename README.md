@@ -178,7 +178,7 @@ brew services start dockeretior
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.0/dockeretior-darwin-arm64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.1/dockeretior-darwin-arm64.tar.gz
 tar -xzf dockeretior-darwin-arm64.tar.gz
 sudo install -m 755 dockeretior-darwin-arm64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -186,7 +186,7 @@ sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 # sudo xattr -d com.apple.quarantine /usr/local/bin/dockeretior
 
 # Linux Intel (x86_64 / amd64 - estático sin GLIBC)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.0/dockeretior-linux-amd64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.1/dockeretior-linux-amd64.tar.gz
 tar -xzf dockeretior-linux-amd64.tar.gz
 sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -230,13 +230,18 @@ sudo make install
 ## 💻 Comandos CLI Útiles
 
 ```bash
-dockeretior --doctor                     # Auditoría AutoDoctor en consola
-dockeretior --compose                    # Topología ASCII del compose local
-dockeretior --test-alert                 # Probar Webhook / Telegram
-dockeretior --debug-keys                 # Ver los bytes exactos enviados por tu teclado
-dockeretior --daemon-ctl status          # Estado del daemon OpenTelemetry (:8080/metrics)
-dockeretior --daemon --metrics-addr :8080
+dockeretior --help                                     # Ayuda completa en español
+dockeretior --doctor                                   # Auditoría AutoDoctor en consola
+dockeretior --compose                                  # Topología ASCII del compose local
+dockeretior --test-alert                               # Probar Webhook / Telegram
+dockeretior --debug-keys                               # Ver los bytes exactos enviados por tu teclado
+dockeretior --daemon-ctl status                        # Estado del daemon OpenTelemetry (:8080/metrics)
+dockeretior --daemon-ctl set-port 9090                 # Cambia puerto persistente y reinicia daemon
+dockeretior --daemon --port-telemetri 9090             # Alias: --port-telemetry 9090 o --metrics-addr :9090
+dockeretior --daemon --port-telemetry 8080 --auto-port=false
 ```
+
+> Si el puerto por defecto (`:8080`, cAdvisor) ya está ocupado por otro servicio, Dockeretior detecta el conflicto automáticamente (vía cabecera `X-Dockeretior-Version`), pregunta qué puerto libre usar en terminales interactivos o cambia de forma automática en modo `--daemon`/systemd (`--auto-port=true`). En la TUI puedes cambiar el puerto en cualquier momento pulsando **`p`**.
 
 ---
 

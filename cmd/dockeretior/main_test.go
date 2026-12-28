@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -121,5 +123,64 @@ func TestStripSSHBlock(t *testing.T) {
 	}
 	if _, again := stripSSHBlock(out); again {
 		t.Fatalf("expected second strip to be no-op")
+	}
+}
+
+func TestResolveTelemetryAddr(t *testing.T) {
+	cases := []struct {
+		name                           string
+		pTel, pTeli, mAddr, eP, eAddr  string
+		wantAddr                       string
+		wantExplicit                   bool
+		wantErr                        bool
+	}{
+		{"default", "", "", "", "", "", ":8080", false, false},
+		{"env metrics addr", "", "", "", "", ":9001", ":9001", false, false},
+		{"env port overrides env addr", "", "", "", "9002", ":9001", ":9002", false, false},
+		{"metrics-addr overrides env", "", "", "127.0.0.1:9003", "9002", ":9001", "127.0.0.1:9003", true, false},
+		{"port-telemetri alias overrides metrics-addr", "", "9090", "127.0.0.1:9003", "", "", ":9090", true, false},
+		{"port-telemetry highest precedence", "9100", "9090", ":8080", "", "", ":9100", true, false},
+		{"invalid port returns error", "99999", "", "", "", "", "", true, true},
+	}
+	for _, tc := range cases {
+		addr, exp, err := resolveTelemetryAddr(tc.pTel, tc.pTeli, tc.mAddr, tc.eP, tc.eAddr)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("%s: expected error, got addr=%q", tc.name, addr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error: %v", tc.name, err)
+			continue
+		}
+		if addr != tc.wantAddr || exp != tc.wantExplicit {
+			t.Errorf("%s: got (%q, %t), want (%q, %t)", tc.name, addr, exp, tc.wantAddr, tc.wantExplicit)
+		}
+	}
+}
+
+func TestPromptPortFallback(t *testing.T) {
+	var out bytes.Buffer
+	got, ok := promptPortFallback(strings.NewReader("\n"), &out, ":8080", ":8081")
+	if !ok || got != ":8081" {
+		t.Errorf("empty enter: got (%q, %t), want (:8081, true)", got, ok)
+	}
+	got, ok = promptPortFallback(strings.NewReader("s\n"), &out, ":8080", ":8081")
+	if !ok || got != ":8081" {
+		t.Errorf("'s': got (%q, %t), want (:8081, true)", got, ok)
+	}
+	got, ok = promptPortFallback(strings.NewReader("9090\n"), &out, ":8080", ":8081")
+	if !ok || got != ":9090" {
+		t.Errorf("custom port: got (%q, %t), want (:9090, true)", got, ok)
+	}
+	out.Reset()
+	got, ok = promptPortFallback(strings.NewReader("invalid\n9191\n"), &out, ":8080", ":8081")
+	if !ok || got != ":9191" || !strings.Contains(out.String(), "❌") {
+		t.Errorf("retry invalid then valid: got (%q, %t) out=%q", got, ok, out.String())
+	}
+	got, ok = promptPortFallback(strings.NewReader("n\n"), &out, ":8080", ":8081")
+	if ok {
+		t.Errorf("'n' should cancel, got (%q, %t)", got, ok)
 	}
 }

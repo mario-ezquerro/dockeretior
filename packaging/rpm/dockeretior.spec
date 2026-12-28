@@ -1,5 +1,5 @@
 Name:           dockeretior
-Version:        1.5.0
+Version:        1.5.1
 Release:        1%{?dist}
 Summary:        Docker & Compose TUI (Norton/SideKick style) with Notepad, AutoDoctor and OpenTelemetry/Prometheus Exporter
 License:        MIT
@@ -56,6 +56,11 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %config(noreplace) %{_sysconfdir}/profile.d/zz-dockeretior.sh
 
 %changelog
+* Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.5.1-1
+- Detección y cambio automático/interactivo de puerto cuando :8080 está ocupado
+- Nuevas opciones CLI --port-telemetry, --port-telemetri, --auto-port, --daemon-ctl set-port y --help en español
+- Modal Norton Commander [p] en la TUI para cambiar el puerto de telemetría
+
 * Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.5.0-1
 - Modo residente por defecto en sesiones SSH interactivas (/etc/profile.d/zz-dockeretior.sh)
 - Tema Norton Commander de 16 colores y menú principal centrado estilo Borland SideKick (F1-F10)

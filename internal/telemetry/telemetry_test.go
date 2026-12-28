@@ -2,7 +2,9 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -267,4 +269,92 @@ func TestHTTPServerMetricsAndEndpoints(t *testing.T) {
 			t.Errorf("found duplicated metric suffix %q in /metrics output", forbidden)
 		}
 	}
+}
+
+func TestNormalizeListenAddr(t *testing.T) {
+	valid := map[string]string{
+		"":               ":8080",
+		"8080":           ":8080",
+		" 9090 ":         ":9090",
+		":9100":          ":9100",
+		"127.0.0.1:9200": "127.0.0.1:9200",
+		"[::1]:9300":     "[::1]:9300",
+	}
+	for in, want := range valid {
+		got, err := NormalizeListenAddr(in)
+		if err != nil {
+			t.Errorf("NormalizeListenAddr(%q) unexpected error: %v", in, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("NormalizeListenAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	invalid := []string{"0", "-1", "70000", "abc", "127.0.0.1:0", "127.0.0.1:abc", "127.0.0.1"}
+	for _, in := range invalid {
+		if got, err := NormalizeListenAddr(in); err == nil {
+			t.Errorf("NormalizeListenAddr(%q) expected error, got %q", in, got)
+		}
+	}
+}
+
+func TestListenWithFallback(t *testing.T) {
+	// Occupy a random local TCP port
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to bind blocker: %v", err)
+	}
+	defer blocker.Close()
+	busyAddr := blocker.Addr().String()
+
+	// autoFallback=false must return *PortInUseError with a free suggested address
+	_, _, _, err = ListenWithFallback(busyAddr, false, 50)
+	var inUse *PortInUseError
+	if !errors.As(err, &inUse) {
+		t.Fatalf("expected *PortInUseError, got %v", err)
+	}
+	if inUse.SuggestedAddr == "" || inUse.SuggestedAddr == busyAddr {
+		t.Fatalf("expected free suggested address different from %s, got %q", busyAddr, inUse.SuggestedAddr)
+	}
+
+	// autoFallback=true binds another port and serves /healthz with X-Dockeretior-Version header
+	ln, actualAddr, fellBack, err := ListenWithFallback(busyAddr, true, 50)
+	if err != nil {
+		t.Fatalf("ListenWithFallback autoFallback=true failed: %v", err)
+	}
+	if !fellBack || actualAddr == busyAddr {
+		t.Fatalf("expected fallback from %s, got fellBack=%v actualAddr=%s", busyAddr, fellBack, actualAddr)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	exp, err := NewExporterWithHostFunc(ctx, Config{
+		ListenAddr:     actualAddr,
+		ScrapeInterval: 15 * time.Second,
+		AuditInterval:  60 * time.Second,
+		Version:        "1.5.1",
+	}, nil, func() HostSnapshot { return HostSnapshot{} })
+	if err != nil {
+		_ = ln.Close()
+		t.Fatalf("NewExporterWithHostFunc failed: %v", err)
+	}
+	srv := NewServer(exp)
+	done := make(chan struct{})
+	go func() {
+		_ = srv.Serve(ctx, ln)
+		close(done)
+	}()
+
+	resp, err := http.Get("http://" + actualAddr + "/healthz")
+	if err != nil {
+		cancel()
+		<-done
+		t.Fatalf("GET /healthz on fallback port failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(VersionHeader) != "1.5.1" {
+		t.Errorf("unexpected /healthz response: status=%d header=%q", resp.StatusCode, resp.Header.Get(VersionHeader))
+	}
+	cancel()
+	<-done
 }

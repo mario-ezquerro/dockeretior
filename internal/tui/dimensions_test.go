@@ -139,12 +139,21 @@ func TestDimensionsFit(t *testing.T) {
 	longJSON := strings.Repeat("  \"key\": \"value with long content that should truncate cleanly\",\n", 40)
 	longMetrics := strings.Repeat("container_cpu_usage_seconds_total{name=\"api\"} 42.5\n", 40)
 
+	dsConflict := ds
+	dsConflict.Active = false
+	dsConflict.HealthOK = false
+	dsConflict.PortOccupied = true
+	dsConflict.SuggestedAddr = ":8081"
+
 	for _, sz := range testSizes {
 		assertFitsBounds(t, "MainMenu", renderMainMenuView(1, ds, false, report, len(containers), nil, "Ready", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "MainMenuConflict", renderMainMenuView(1, dsConflict, false, report, len(containers), nil, "Puerto ocupado", sz.w, sz.h), sz.w, sz.h)
 		hdr := ncFillSpan(" DOCKERETIOR ", sz.w, ncTopBarStyle)
 		ftr := RenderNCFunctionBar([]BottomBarItem{{Key: "Esc", Label: "Volver"}}, sz.w)
 		assertFitsBounds(t, "MainMenuHelp", fitModalFrameBg(hdr, RenderHelpModal(sz.w), ftr, sz.w, sz.h, NCBlack), sz.w, sz.h)
+		assertFitsBounds(t, "PortModal", fitModalFrameBg(hdr, renderPortModal("Puerto :8080 ocupado por otro proceso. Elige otro puerto libre:", "8081", sz.w), ftr, sz.w, sz.h, NCBlue), sz.w, sz.h)
 		assertFitsBounds(t, "DaemonLogs", renderDaemonView(ds, false, 0, longLog, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)
+		assertFitsBounds(t, "DaemonConflict", renderDaemonView(dsConflict, false, 0, longLog, 0, "Conflicto", sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "DaemonMetrics", renderDaemonView(ds, false, 1, longMetrics, 5, "Status ok", sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "Dashboard", renderContainersDashboard(containers, 0, metrics, report, false, "Status message", false, false, sz.w, sz.h), sz.w, sz.h)
 		assertFitsBounds(t, "HelpModal", renderContainersDashboard(containers, 0, metrics, report, false, "", false, true, sz.w, sz.h), sz.w, sz.h)

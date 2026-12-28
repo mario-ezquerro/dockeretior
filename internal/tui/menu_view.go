@@ -53,6 +53,8 @@ func renderMainMenuView(
 		otelShort = "ON"
 	} else if ds.Active {
 		otelShort = ds.ActiveState
+	} else if ds.PortOccupied {
+		otelShort = "OCUPADO"
 	}
 	addr := ds.ListenAddr
 	if addr == "" {
@@ -84,11 +86,15 @@ func renderMainMenuView(
 	for i, item := range mainMenuItems {
 		fCol := fmt.Sprintf("%-3s", item.FKey)
 		hCol := fmt.Sprintf("[%s]", item.Key)
+		itemLabel := item.Label
+		if i == 3 && addr != ":8080" {
+			itemLabel = fmt.Sprintf("Daemon OpenTelemetry (%s)", addr)
+		}
 		lblAvail := innerW - 3 - 2 - runewidth.StringWidth(hCol) - 2
 		if lblAvail < 12 {
 			lblAvail = 12
 		}
-		lbl := truncateString(item.Label, lblAvail)
+		lbl := truncateString(itemLabel, lblAvail)
 		padMid := lblAvail - runewidth.StringWidth(lbl)
 		if padMid < 0 {
 			padMid = 0
@@ -121,18 +127,27 @@ func renderMainMenuView(
 	} else if ds.Active {
 		daemonState = "▲ " + ds.ActiveState
 		stateStyle = ncYellowStyle
+	} else if ds.PortOccupied {
+		daemonState = "▲ ocupado"
+		stateStyle = ncYellowStyle
 	}
-	enLabel := "disabled"
-	if ds.Enabled {
-		enLabel = "enabled"
-	}
-	pidStr := "-"
-	if ds.PID > 0 {
-		pidStr = fmt.Sprintf("%d", ds.PID)
+	extra := ""
+	if ds.PortOccupied && ds.SuggestedAddr != "" {
+		extra = fmt.Sprintf(" (libre %s)", ds.SuggestedAddr)
+	} else {
+		enLabel := "disabled"
+		if ds.Enabled {
+			enLabel = "enabled"
+		}
+		pidStr := "-"
+		if ds.PID > 0 {
+			pidStr = fmt.Sprintf("%d", ds.PID)
+		}
+		extra = fmt.Sprintf(" (%s) PID %s", enLabel, pidStr)
 	}
 	daemonLine1 := ncPlainStyle.Render("OTel "+addr+" ") +
 		stateStyle.Render(daemonState) +
-		ncDimStyle.Render(fmt.Sprintf(" (%s) PID %s", enLabel, pidStr))
+		ncDimStyle.Render(extra)
 	boxLines = append(boxLines, padOrTruncateBg(daemonLine1, innerW, NCBlue))
 
 	daemonToggle := "Start"
@@ -140,9 +155,10 @@ func renderMainMenuView(
 		daemonToggle = "Stop"
 	}
 	daemonLine2 := fKeyStyle.Render("[s]") + labelStyle.Render(daemonToggle+" ") +
-		fKeyStyle.Render("[r]") + labelStyle.Render("Restart ") +
-		fKeyStyle.Render("[e]") + labelStyle.Render("Enable ") +
-		fKeyStyle.Render("[i]") + labelStyle.Render("Install")
+		fKeyStyle.Render("[r]") + labelStyle.Render("Rest ") +
+		fKeyStyle.Render("[e]") + labelStyle.Render("Enab ") +
+		fKeyStyle.Render("[p]") + labelStyle.Render("Puerto ") +
+		fKeyStyle.Render("[i]") + labelStyle.Render("Inst")
 	boxLines = append(boxLines, padOrTruncateBg(daemonLine2, innerW, NCBlue))
 
 	popupRaw := DrawDoubleBox("DOCKERETIOR v1.5", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
@@ -206,7 +222,7 @@ func renderMainMenuView(
 	}
 
 	// 3. Status/hint bar (NCBlue) + Norton Commander Function-Key Bar
-	hintText := " ↑↓-Mover  Enter/F1-F7-Elegir  s/r/e/i-Daemon  Esc-Salir  Ctrl+Q-Cerrar Todo"
+	hintText := " ↑↓-Mover  Enter/F1-F7-Elegir  s/r/e/p/i-Daemon  Esc-Salir  Ctrl+Q-Cerrar"
 	if statusMsg != "" {
 		hintText = " ⚡ " + statusMsg
 	}

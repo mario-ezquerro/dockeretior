@@ -26,8 +26,12 @@ func renderDaemonView(
 	}
 
 	// 1. Top Norton Commander Bar
-	topLeft := " DAEMON OPENTELEMETRY │ Prometheus Exporter (:8080, sin web UI)"
-	topRight := "[f: Refrescar] [Esc: Volver] "
+	addr := ds.ListenAddr
+	if addr == "" {
+		addr = ":8080"
+	}
+	topLeft := fmt.Sprintf(" DAEMON OPENTELEMETRY │ Prometheus Exporter (%s, sin web UI)", addr)
+	topRight := "[p: Puerto] [f: Refrescar] [Esc: Volver] "
 	padTop := width - runewidth.StringWidth(topLeft) - runewidth.StringWidth(topRight)
 	topText := topLeft
 	if padTop > 0 {
@@ -37,12 +41,14 @@ func renderDaemonView(
 	}
 	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
-	// 2. Status Summary Card (6 lines)
+	// 2. Status Summary Card (6 or 7 lines)
 	activeStr := StatusStoppedStyle.Render("■ inactive")
 	if ds.Active && ds.HealthOK {
 		activeStr = StatusRunningStyle.Render("● active (healthy)")
 	} else if ds.Active {
 		activeStr = StatusPausedStyle.Render("▲ " + ds.ActiveState)
+	} else if ds.PortOccupied {
+		activeStr = StatusPausedStyle.Render("▲ puerto ocupado")
 	}
 	if busy {
 		activeStr = ncYellowStyle.Render("⚡ ejecutando...")
@@ -73,11 +79,16 @@ func renderDaemonView(
 		ncPlainStyle.Render(fmt.Sprintf("Unidad  : %s (%s)", unitStr, installedLabel)),
 		ncPlainStyle.Render(fmt.Sprintf("Endpoint: %s  Healthz : ", ds.MetricsURL)) + healthCheckText(ds.HealthOK),
 	}
-	statusBox := DrawDoubleBox("ESTADO DEL SERVICIO", cardLines, width, 6, NCYellow, NCBrightCyan, NCBlue)
+	cardHeight := 6
+	if ds.PortOccupied {
+		cardLines = append(cardLines, ncYellowStyle.Render(fmt.Sprintf("⚠ Puerto %s ocupado — libre: %s ([p] cambiar)", addr, ds.SuggestedAddr)))
+		cardHeight = 7
+	}
+	statusBox := DrawDoubleBox("ESTADO DEL SERVICIO", cardLines, width, cardHeight, NCYellow, NCBrightCyan, NCBlue)
 	statusBoxLines := strings.Split(statusBox, "\n")
 
 	// 3. Action bar on NCBlue
-	actionsLine := ncFillSpan(" [s] Start  [x] Stop  [r] Restart  [e] Enable  [d] Disable  [i] Install  [u] Uninstall  [l] Logs/Metrics", width, ncYellowStyle)
+	actionsLine := ncFillSpan(" [s] Start  [x] Stop  [r] Restart  [p] Puerto  [e] Enable  [d] Disable  [i] Install  [l] Logs/Met", width, ncYellowStyle)
 
 	// 4. Bottom status + Norton Commander function bar
 	var bottomLines []string
@@ -88,9 +99,9 @@ func renderDaemonView(
 		{Key: "s", Label: "Start"},
 		{Key: "x", Label: "Stop"},
 		{Key: "r", Label: "Restart"},
+		{Key: "p", Label: "Puerto"},
 		{Key: "e", Label: "Enable"},
 		{Key: "d", Label: "Disable"},
-		{Key: "i", Label: "Install"},
 		{Key: "l", Label: "Logs/Met"},
 		{Key: "f", Label: "Refresh"},
 		{Key: "Esc", Label: "Volver"},

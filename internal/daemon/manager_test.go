@@ -92,3 +92,64 @@ func TestNormalizeLocalBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeDockeretiorDistinguishesForeignService(t *testing.T) {
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("other app\n"))
+	}))
+	defer foreign.Close()
+	foreignAddr := strings.TrimPrefix(foreign.URL, "http://")
+	if !ProbeHealth(context.Background(), foreignAddr) {
+		t.Errorf("expected generic ProbeHealth to return true for foreign 200 OK")
+	}
+	if ProbeDockeretior(context.Background(), foreignAddr) {
+		t.Errorf("expected ProbeDockeretior to return false for foreign service")
+	}
+
+	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Dockeretior-Version", "1.5.1")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	}))
+	defer own.Close()
+	ownAddr := strings.TrimPrefix(own.URL, "http://")
+	if !ProbeDockeretior(context.Background(), ownAddr) {
+		t.Errorf("expected ProbeDockeretior to return true for dockeretior server")
+	}
+}
+
+func TestSetListenAddrAndEnvUpdate(t *testing.T) {
+	tmp := t.TempDir()
+	envPath := filepath.Join(tmp, "dockeretior.env")
+	cfgPath := filepath.Join(tmp, "daemon.json")
+	if err := os.WriteFile(envPath, []byte("DOCKERETIOR_METRICS_ADDR=:8080\nDOCKERETIOR_SCRAPE_INTERVAL=15s\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSysconfigListenAddr(envPath); got != ":8080" {
+		t.Fatalf("expected :8080 from env file, got %q", got)
+	}
+	updated := updateEnvFileAddr("DOCKERETIOR_METRICS_ADDR=:8080\nDOCKERETIOR_SCRAPE_INTERVAL=15s\n", ":9100")
+	if !strings.Contains(updated, "DOCKERETIOR_METRICS_ADDR=:9100") || !strings.Contains(updated, "DOCKERETIOR_SCRAPE_INTERVAL=15s") {
+		t.Fatalf("unexpected updated env file:\n%s", updated)
+	}
+
+	m := &SystemManager{
+		cfgPath: cfgPath,
+		pidPath: filepath.Join(tmp, "daemon.pid"),
+		logPath: filepath.Join(tmp, "daemon.log"),
+		envPath: envPath,
+		cfg:     DefaultConfig(),
+	}
+	msg, err := m.SetListenAddr(context.Background(), "9191")
+	if err != nil {
+		t.Fatalf("SetListenAddr failed: %v", err)
+	}
+	if !strings.Contains(msg, ":9191") {
+		t.Errorf("unexpected message: %q", msg)
+	}
+	loaded := LoadConfig(cfgPath)
+	if loaded.ListenAddr != ":9191" {
+		t.Errorf("expected persisted ListenAddr=:9191, got %q", loaded.ListenAddr)
+	}
+}

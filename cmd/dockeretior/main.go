@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -27,7 +30,7 @@ import (
 	"golang.org/x/term"
 )
 
-const appVersion = "1.5.0"
+const appVersion = "1.5.1"
 
 const (
 	sshBlockStart = "# >>> dockeretior ssh >>>"
@@ -76,6 +79,75 @@ func resolveRunMode(supervisorFlag, tuiFlag, containersFlag, notepadFlag, alread
 		return "supervisor"
 	}
 	return "tui"
+}
+
+// resolveTelemetryAddr applies flag & env precedence and normalizes bare ports or host:port addresses.
+// Precedence: --port-telemetry > --port-telemetri > --metrics-addr > DOCKERETIOR_TELEMETRY_PORT > DOCKERETIOR_METRICS_ADDR > ":8080".
+func resolveTelemetryAddr(portTelemetry, portTelemetri, metricsAddr, envPort, envAddr string) (addr string, explicit bool, err error) {
+	switch {
+	case strings.TrimSpace(portTelemetry) != "":
+		norm, nErr := telemetry.NormalizeListenAddr(portTelemetry)
+		return norm, true, nErr
+	case strings.TrimSpace(portTelemetri) != "":
+		norm, nErr := telemetry.NormalizeListenAddr(portTelemetri)
+		return norm, true, nErr
+	case strings.TrimSpace(metricsAddr) != "":
+		norm, nErr := telemetry.NormalizeListenAddr(metricsAddr)
+		return norm, true, nErr
+	case strings.TrimSpace(envPort) != "":
+		norm, nErr := telemetry.NormalizeListenAddr(envPort)
+		return norm, false, nErr
+	case strings.TrimSpace(envAddr) != "":
+		norm, nErr := telemetry.NormalizeListenAddr(envAddr)
+		return norm, false, nErr
+	default:
+		return ":8080", false, nil
+	}
+}
+
+func parseBoolEnv(key string, fallback bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch v {
+	case "1", "true", "yes", "si", "sí", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+// promptPortFallback interactively asks the user whether to switch to suggestedAddr or enter a custom port.
+func promptPortFallback(in io.Reader, out io.Writer, occupiedAddr, suggestedAddr string) (string, bool) {
+	reader := bufio.NewReader(in)
+	sugLabel := suggestedAddr
+	if p := telemetry.ExtractPort(suggestedAddr); p > 0 {
+		sugLabel = fmt.Sprintf("%d", p)
+	}
+	fmt.Fprintf(out, "\n⚠️  El puerto de telemetría %s ya está ocupado por otro proceso.\n", occupiedAddr)
+
+	for attempt := 0; attempt < 5; attempt++ {
+		fmt.Fprintf(out, "¿Cambiar al puerto libre %s? [S/n] o escribe otro puerto (ej: 9090): ", sugLabel)
+		line, err := reader.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			return "", false
+		}
+		ans := strings.TrimSpace(strings.ToLower(line))
+		switch ans {
+		case "", "s", "si", "sí", "y", "yes":
+			return suggestedAddr, true
+		case "n", "no", "q", "quit":
+			return "", false
+		default:
+			norm, nErr := telemetry.NormalizeListenAddr(ans)
+			if nErr != nil {
+				fmt.Fprintf(out, "❌ %v\n", nErr)
+				continue
+			}
+			return norm, true
+		}
+	}
+	return "", false
 }
 
 // chanReader provides a non-blocking, deadlock-free io.Reader fed by keyboard chunks.
@@ -171,6 +243,7 @@ type Supervisor struct {
 	tuiDone    chan struct{}
 	notepad    *tui.NotepadModel
 	dockerAPI  docker.API
+	daemonCtl  daemon.Controller
 	cmd        *exec.Cmd
 	done       chan struct{}
 	stopOnce   sync.Once
@@ -203,13 +276,6 @@ func findComposeFile(entries []compose.FileEntry) string {
 		}
 	}
 	return ""
-}
-
-func envOrDefault(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 func sshMarkerPath() (string, error) {
@@ -338,6 +404,62 @@ func runSSHDisable() error {
 	return nil
 }
 
+func printHelpUsage() {
+	out := flag.CommandLine.Output()
+	fmt.Fprintf(out, `dockeretior v%s (alias: dockereitor)
+Supervisor residente SSH estilo Borland SideKick / Norton Commander con editor Notepad,
+AutoDoctor, Docker Compose visual y daemon OpenTelemetry/Prometheus headless.
+
+USO:
+  dockeretior [opciones] [archivo]
+
+MODOS DE INTERFAZ:
+  --supervisor, -s          Fuerza modo supervisor PTY residente (activo por defecto en TTY)
+  --tui, -t                 Abre directamente la TUI sin supervisor PTY
+  --containers              Abre la TUI directamente en el panel de contenedores
+  --notepad, -n [archivo]   Abre directamente el editor Notepad integrado
+  --login-shell             Inicia la shell interna del supervisor como login shell (-l)
+  --ssh-enable              Activa inicio residente automático en sesiones SSH del usuario
+  --ssh-disable             Desactiva inicio residente automático en sesiones SSH del usuario
+
+TELEMETRÍA OPENTELEMETRY / PROMETHEUS (sin web UI):
+  --daemon                  Ejecuta el exportador OpenTelemetry/Prometheus en primer plano
+  --port-telemetry <puerto> Puerto o dirección HTTP (ej: 8080, 9090, 127.0.0.1:9090)
+  --port-telemetri <puerto> Alias de --port-telemetry
+  --metrics-addr <addr>     Dirección HTTP de escucha (por defecto: :8080 / cAdvisor)
+  --auto-port               Si el puerto está ocupado, cambia a otro libre (default: true;
+                            en terminal interactivo pregunta primero)
+  --otlp-endpoint <url>     Endpoint OTLP HTTP opcional para push de métricas
+  --scrape-interval <dur>   Intervalo de muestreo de contenedores (default: 15s)
+  --audit-interval <dur>    Intervalo de auditoría AutoDoctor (default: 60s)
+  --daemon-ctl <acción>     Control del daemon:
+                            start|stop|restart|enable|disable|status|install|uninstall|logs|set-port
+
+DIAGNÓSTICO Y UTILIDADES:
+  --doctor                  Ejecuta AutoDoctor y muestra el informe de salud en consola
+  --compose [ruta]          Muestra el mapa topológico ASCII de Docker Compose
+  --test-alert              Envía una alerta de prueba a Webhook / Telegram
+  --debug-keys              Muestra los bytes exactos enviados por el teclado
+  --version                 Muestra la versión de dockeretior
+  --help, -h                Muestra esta ayuda
+
+VARIABLES DE ENTORNO:
+  DOCKERETIOR_TELEMETRY_PORT  Puerto por defecto (ej: 9090)
+  DOCKERETIOR_METRICS_ADDR    Dirección por defecto (ej: :8080)
+  DOCKERETIOR_AUTO_PORT       true/false para fallback automático si el puerto está ocupado
+  DOCKERETIOR_OTLP_ENDPOINT   URL push OTLP HTTP opcional
+  DOCKERETIOR_DISABLE=1       Desactiva el auto-arranque residente en la sesión actual
+
+EJEMPLOS:
+  dockeretior                                     # Residente SSH/PTY (Ctrl+\, F12, Ctrl+Alt+Espacio)
+  dockeretior --tui                               # Menú SideKick directo
+  dockeretior --notepad /etc/docker/daemon.json   # Editar fichero con Notepad
+  dockeretior --daemon --port-telemetri 9090      # Exportador OTel/Prometheus en :9090/metrics
+  dockeretior --daemon --port-telemetry 8080 --auto-port=false
+  dockeretior --daemon-ctl set-port 9090          # Cambia puerto persistente y reinicia daemon
+`, appVersion)
+}
+
 func main() {
 	supervisorFlag := flag.Bool("supervisor", false, "Fuerza modo supervisor PTY residente en segundo plano (Hot-Toggle)")
 	flag.BoolVar(supervisorFlag, "s", false, "Alias de --supervisor")
@@ -354,17 +476,48 @@ func main() {
 	composeFlag := flag.Bool("compose", false, "Analiza y muestra el mapa topológico del archivo Compose local (o ruta indicada)")
 	testAlertFlag := flag.Bool("test-alert", false, "Envía una notificación de prueba a los webhooks/Telegram configurados")
 	daemonFlag := flag.Bool("daemon", false, "Ejecuta el servidor OpenTelemetry/Prometheus en primer plano (puerto cAdvisor :8080, sin web UI)")
-	daemonCtlFlag := flag.String("daemon-ctl", "", "Control del daemon: start|stop|restart|enable|disable|status|install|uninstall|logs")
-	metricsAddrFlag := flag.String("metrics-addr", envOrDefault("DOCKERETIOR_METRICS_ADDR", ":8080"), "Dirección de escucha del endpoint OpenTelemetry/Prometheus")
-	otlpEndpointFlag := flag.String("otlp-endpoint", envOrDefault("DOCKERETIOR_OTLP_ENDPOINT", ""), "Endpoint OTLP HTTP opcional para enviar métricas push (ej: http://127.0.0.1:4318/v1/metrics)")
+	daemonCtlFlag := flag.String("daemon-ctl", "", "Control del daemon: start|stop|restart|enable|disable|status|install|uninstall|logs|set-port")
+	portTelemetryFlag := flag.String("port-telemetry", "", "Puerto o dirección HTTP para telemetría (ej: 8080, 9090, 127.0.0.1:9090)")
+	portTelemetriFlag := flag.String("port-telemetri", "", "Alias de --port-telemetry")
+	metricsAddrFlag := flag.String("metrics-addr", "", "Dirección de escucha del endpoint OpenTelemetry/Prometheus (por defecto :8080)")
+	autoPortFlag := flag.Bool("auto-port", true, "Si el puerto está ocupado, cambia automáticamente a otro puerto libre")
+	otlpEndpointFlag := flag.String("otlp-endpoint", os.Getenv("DOCKERETIOR_OTLP_ENDPOINT"), "Endpoint OTLP HTTP opcional para enviar métricas push")
 	scrapeIntervalFlag := flag.String("scrape-interval", envOrDefault("DOCKERETIOR_SCRAPE_INTERVAL", "15s"), "Intervalo de muestreo de contenedores para OpenTelemetry")
 	auditIntervalFlag := flag.String("audit-interval", envOrDefault("DOCKERETIOR_AUDIT_INTERVAL", "60s"), "Intervalo de auditoría AutoDoctor para OpenTelemetry")
 	versionFlag := flag.Bool("version", false, "Muestra la versión de dockeretior")
+	flag.Usage = printHelpUsage
 	flag.Parse()
+
+	autoPortExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "auto-port" {
+			autoPortExplicit = true
+		}
+	})
+	effectiveAutoPort := *autoPortFlag
+	if !autoPortExplicit {
+		effectiveAutoPort = parseBoolEnv("DOCKERETIOR_AUTO_PORT", true)
+	}
 
 	if *versionFlag {
 		fmt.Printf("dockeretior v%s (SideKick/Norton TUI, Notepad, AutoDoctor, Compose & OpenTelemetry Exporter)\n", appVersion)
 		return
+	}
+
+	listenAddr, explicitAddr, err := resolveTelemetryAddr(
+		*portTelemetryFlag,
+		*portTelemetriFlag,
+		*metricsAddrFlag,
+		os.Getenv("DOCKERETIOR_TELEMETRY_PORT"),
+		os.Getenv("DOCKERETIOR_METRICS_ADDR"),
+	)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		os.Exit(1)
+	}
+	overrideAddr := ""
+	if explicitAddr {
+		overrideAddr = listenAddr
 	}
 
 	if *sshEnableFlag {
@@ -387,8 +540,14 @@ func main() {
 		return
 	}
 
+	isTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+
 	if *daemonCtlFlag != "" {
-		if err := runDaemonCtl(*daemonCtlFlag); err != nil {
+		portArg := ""
+		if flag.NArg() > 0 {
+			portArg = flag.Arg(0)
+		}
+		if err := runDaemonCtl(*daemonCtlFlag, overrideAddr, listenAddr, portArg, explicitAddr, effectiveAutoPort, autoPortExplicit, isTTY); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
 			os.Exit(1)
 		}
@@ -459,7 +618,6 @@ func main() {
 	}
 
 	alreadyActive := os.Getenv("DOCKERETIOR_ACTIVE") != ""
-	isTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	mode := resolveRunMode(*supervisorFlag, *tuiFlag, *containersFlag, *notepadFlag, alreadyActive, isTTY)
 
 	var dockerAPI docker.API
@@ -486,11 +644,24 @@ func main() {
 			fmt.Fprintf(os.Stderr, "⚠️  audit-interval inválido (%s), usando 60s.\n", *auditIntervalFlag)
 			auditDur = 60 * time.Second
 		}
+
+		ln, actualAddr, fellBack, bindErr := bindTelemetryListener(listenAddr, effectiveAutoPort, autoPortExplicit, isTTY)
+		if bindErr != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", bindErr)
+			os.Exit(1)
+		}
+		if fellBack {
+			fmt.Printf("⚠️  Puerto %s ocupado; usando puerto libre %s.\n", listenAddr, actualAddr)
+		}
+
+		writtenAddrs := daemon.WriteRuntimeAddr(actualAddr)
+		defer daemon.ClearRuntimeAddr(writtenAddrs...)
+
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 
 		cfg := telemetry.Config{
-			ListenAddr:     *metricsAddrFlag,
+			ListenAddr:     actualAddr,
 			MetricsPath:    "/metrics",
 			OTLPEndpoint:   *otlpEndpointFlag,
 			ScrapeInterval: scrapeDur,
@@ -499,16 +670,17 @@ func main() {
 		}
 		exp, err := telemetry.NewExporter(ctx, cfg, dockerAPI)
 		if err != nil {
+			_ = ln.Close()
 			fmt.Fprintf(os.Stderr, "❌ Error iniciando exportador OpenTelemetry: %v\n", err)
 			os.Exit(1)
 		}
 		srv := telemetry.NewServer(exp)
 		fmt.Printf("dockeretior daemon v%s escuchando en %s (endpoints: /metrics, /healthz; scrape=%s, audit=%s)\n",
-			appVersion, cfg.ListenAddr, cfg.ScrapeInterval, cfg.AuditInterval)
+			appVersion, actualAddr, cfg.ScrapeInterval, cfg.AuditInterval)
 		if cfg.OTLPEndpoint != "" {
 			fmt.Printf("OTLP HTTP push habilitado -> %s\n", cfg.OTLPEndpoint)
 		}
-		if err := srv.Run(ctx); err != nil {
+		if err := srv.Serve(ctx, ln); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ Error en daemon OpenTelemetry: %v\n", err)
 			os.Exit(1)
 		}
@@ -540,12 +712,15 @@ func main() {
 		return
 	}
 
+	daemonCtl := daemon.NewSystemManagerWithAddr(overrideAddr)
+
 	if mode == "notepad" || mode == "tui" {
 		cwd, _ := os.Getwd()
 		p := tea.NewProgram(tui.NewAppWithOptions(dockerAPI, cwd, tui.AppOptions{
 			StartInContainers: *containersFlag,
 			StartInNotepad:    mode == "notepad",
 			NotepadFile:       notepadFile,
+			DaemonController:  daemonCtl,
 		}), tea.WithAltScreen())
 		if _, err := p.Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error ejecutando TUI: %v\n", err)
@@ -554,7 +729,7 @@ func main() {
 		return
 	}
 
-	exitMsg, exitCode := runSupervisor(dockerAPI, *loginShellFlag)
+	exitMsg, exitCode := runSupervisor(dockerAPI, daemonCtl, *loginShellFlag)
 	if exitMsg != "" {
 		os.Stdout.WriteString(exitMsg)
 	}
@@ -563,10 +738,101 @@ func main() {
 	}
 }
 
-func runDaemonCtl(action string) error {
-	ctl := daemon.NewSystemManager()
+func envOrDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func bindTelemetryListener(listenAddr string, autoPort, autoPortExplicit, isTTY bool) (net.Listener, string, bool, error) {
+	ln, actual, fellBack, err := telemetry.ListenWithFallback(listenAddr, false, 100)
+	if err == nil {
+		return ln, actual, fellBack, nil
+	}
+	var inUse *telemetry.PortInUseError
+	if !errors.As(err, &inUse) {
+		return nil, "", false, err
+	}
+	if !autoPort {
+		return nil, "", false, fmt.Errorf("puerto %s ocupado (usa --port-telemetri %s o --auto-port=true)", inUse.RequestedAddr, fmt.Sprintf("%d", telemetry.ExtractPort(inUse.SuggestedAddr)))
+	}
+	if isTTY && !autoPortExplicit {
+		target := inUse.RequestedAddr
+		suggested := inUse.SuggestedAddr
+		for {
+			chosen, ok := promptPortFallback(os.Stdin, os.Stdout, target, suggested)
+			if !ok {
+				return nil, "", false, fmt.Errorf("inicio cancelado: el puerto %s está ocupado", inUse.RequestedAddr)
+			}
+			ln2, actual2, _, err2 := telemetry.ListenWithFallback(chosen, false, 100)
+			if err2 == nil {
+				return ln2, actual2, actual2 != listenAddr, nil
+			}
+			var inUse2 *telemetry.PortInUseError
+			if errors.As(err2, &inUse2) {
+				target = inUse2.RequestedAddr
+				suggested = inUse2.SuggestedAddr
+				continue
+			}
+			return nil, "", false, err2
+		}
+	}
+	return telemetry.ListenWithFallback(listenAddr, true, 100)
+}
+
+func runDaemonCtl(action, overrideAddr, listenAddr, portArg string, explicitAddr, autoPort, autoPortExplicit, isTTY bool) error {
+	ctl := daemon.NewSystemManagerWithAddr(overrideAddr)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+
+	if action == "set-port" {
+		target := portArg
+		if target == "" && explicitAddr {
+			target = listenAddr
+		}
+		if target == "" {
+			return fmt.Errorf("indica el puerto o dirección (ej: dockeretior --daemon-ctl set-port 9090)")
+		}
+		msg, err := ctl.SetListenAddr(ctx, target)
+		if msg != "" {
+			fmt.Println(msg)
+		}
+		return err
+	}
+
+	if explicitAddr && (action == "start" || action == "restart" || action == "install") {
+		if msg, err := ctl.SetListenAddr(ctx, listenAddr); err != nil {
+			return err
+		} else if msg != "" {
+			fmt.Println(msg)
+		}
+	}
+
+	if action == "start" {
+		st := ctl.Status(ctx)
+		if !st.Active && st.PortOccupied {
+			if !autoPort {
+				return fmt.Errorf("puerto %s ocupado (libre: %s). Usa --port-telemetri %d o --auto-port=true",
+					st.ListenAddr, st.SuggestedAddr, telemetry.ExtractPort(st.SuggestedAddr))
+			}
+			chosen := st.SuggestedAddr
+			if isTTY && !autoPortExplicit {
+				var ok bool
+				chosen, ok = promptPortFallback(os.Stdin, os.Stdout, st.ListenAddr, st.SuggestedAddr)
+				if !ok {
+					return fmt.Errorf("inicio cancelado: puerto %s ocupado", st.ListenAddr)
+				}
+			} else {
+				fmt.Printf("⚠️  Puerto %s ocupado; cambiando automáticamente a %s.\n", st.ListenAddr, chosen)
+			}
+			if msg, err := ctl.SetListenAddr(ctx, chosen); err != nil {
+				return err
+			} else if msg != "" {
+				fmt.Println(msg)
+			}
+		}
+	}
 
 	var (
 		msg string
@@ -575,12 +841,16 @@ func runDaemonCtl(action string) error {
 	switch action {
 	case "status":
 		st := ctl.Status(ctx)
-		fmt.Printf("Backend  : %s\n", st.Backend)
-		fmt.Printf("Unidad   : %s (instalada: %t)\n", st.UnitPath, st.UnitInstalled)
-		fmt.Printf("Estado   : %s (PID %d)\n", st.ActiveState, st.PID)
-		fmt.Printf("Arranque : %s\n", st.EnabledState)
-		fmt.Printf("Endpoint : %s (healthz OK: %t)\n", st.MetricsURL, st.HealthOK)
-		fmt.Printf("Resumen  : %s\n", st.Summary)
+		fmt.Printf("Backend    : %s\n", st.Backend)
+		fmt.Printf("Unidad     : %s (instalada: %t)\n", st.UnitPath, st.UnitInstalled)
+		fmt.Printf("Estado     : %s (PID %d)\n", st.ActiveState, st.PID)
+		fmt.Printf("Arranque   : %s\n", st.EnabledState)
+		fmt.Printf("Puerto     : %s (configurado: %s)\n", st.ListenAddr, st.ConfiguredAddr)
+		if st.PortOccupied {
+			fmt.Printf("Conflicto  : ocupado por otro proceso (libre sugerido: %s)\n", st.SuggestedAddr)
+		}
+		fmt.Printf("Endpoint   : %s (healthz OK: %t)\n", st.MetricsURL, st.HealthOK)
+		fmt.Printf("Resumen    : %s\n", st.Summary)
 		if st.RawStatus != "" {
 			fmt.Printf("\n%s\n", st.RawStatus)
 		}
@@ -602,7 +872,7 @@ func runDaemonCtl(action string) error {
 	case "logs":
 		msg, err = ctl.Logs(ctx, 80)
 	default:
-		return fmt.Errorf("acción desconocida %q (usa: start|stop|restart|enable|disable|status|install|uninstall|logs)", action)
+		return fmt.Errorf("acción desconocida %q (usa: start|stop|restart|enable|disable|status|install|uninstall|logs|set-port)", action)
 	}
 	if msg != "" {
 		fmt.Println(msg)
@@ -610,7 +880,7 @@ func runDaemonCtl(action string) error {
 	return err
 }
 
-func runSupervisor(dockerAPI docker.API, loginShell bool) (string, int) {
+func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell bool) (string, int) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
@@ -640,6 +910,7 @@ func runSupervisor(dockerAPI docker.API, loginShell bool) (string, int) {
 	sup := &Supervisor{
 		ptmx:      ptmx,
 		dockerAPI: dockerAPI,
+		daemonCtl: daemonCtl,
 		cmd:       cmd,
 		done:      make(chan struct{}),
 	}
@@ -799,8 +1070,9 @@ func (s *Supervisor) toggle() {
 		done := make(chan struct{})
 		p := tea.NewProgram(
 			tui.NewAppWithOptions(s.dockerAPI, currentDir, tui.AppOptions{
-				SupervisorMode: true,
-				SharedNotepad:  sharedNP,
+				SupervisorMode:   true,
+				SharedNotepad:    sharedNP,
+				DaemonController: s.daemonCtl,
 			}),
 			tea.WithInput(reader),
 			tea.WithOutput(os.Stdout),

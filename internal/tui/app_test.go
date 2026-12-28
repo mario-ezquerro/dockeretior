@@ -115,6 +115,18 @@ func (d *stubDaemonCtl) Uninstall(context.Context) (string, error) {
 	d.calls = append(d.calls, "uninstall")
 	return "uninstalled", nil
 }
+func (d *stubDaemonCtl) SetListenAddr(_ context.Context, rawAddr string) (string, error) {
+	d.calls = append(d.calls, "set-port:"+rawAddr)
+	if !strings.Contains(rawAddr, ":") {
+		rawAddr = ":" + rawAddr
+	}
+	d.status.ListenAddr = rawAddr
+	d.status.ConfiguredAddr = rawAddr
+	d.status.MetricsURL = "http://127.0.0.1" + rawAddr + "/metrics"
+	d.status.PortOccupied = false
+	d.status.SuggestedAddr = ""
+	return "Puerto configurado en " + rawAddr, nil
+}
 func (d *stubDaemonCtl) Logs(context.Context, int) (string, error) {
 	return "log line 1\nlog line 2", nil
 }
@@ -431,5 +443,72 @@ func TestComposeOpensNotepadAndSupervisorPreservesBuffer(t *testing.T) {
 	got = u.(AppModel)
 	if cmd == nil || !got.ShouldExitSupervisor() {
 		t.Fatalf("expected Ctrl+Q inside Notepad to request full supervisor exit")
+	}
+}
+
+func TestDaemonPortConflictModalAndChangePort(t *testing.T) {
+	stub := &stubDockerAPI{}
+	dCtl := &stubDaemonCtl{
+		status: daemon.Status{
+			Backend:       daemon.BackendSystemdSystem,
+			ListenAddr:    ":8080",
+			MetricsURL:    "http://127.0.0.1:8080/metrics",
+			Active:        false,
+			ActiveState:   "inactive",
+			PortOccupied:  true,
+			SuggestedAddr: ":8081",
+		},
+	}
+
+	m := NewAppWithOptions(stub, t.TempDir(), AppOptions{DaemonController: dCtl, DisableAutoAlerts: true})
+	m.daemonStatus = dCtl.status
+	m.width = 100
+	m.height = 30
+
+	// Pressing 's' when :8080 is occupied opens the port modal pre-filled with suggested port 8081
+	u, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	got := u.(AppModel)
+	if cmd != nil || !got.showPortModal || string(got.portInput) != "8081" || !got.portAutoStart {
+		t.Fatalf("expected port modal pre-filled with 8081 and autoStart=true, got show=%t input=%q auto=%t cmd=%v",
+			got.showPortModal, string(got.portInput), got.portAutoStart, cmd)
+	}
+
+	// Pressing Enter calls SetListenAddr(:8081) + Start()
+	u, cmd = got.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	got = u.(AppModel)
+	if cmd == nil || got.showPortModal {
+		t.Fatalf("expected Enter to close modal and emit command")
+	}
+	res := cmd()
+	u, _ = got.Update(res)
+	got = u.(AppModel)
+	if got.daemonStatus.ListenAddr != ":8081" || !got.daemonStatus.Active {
+		t.Fatalf("expected daemon active on :8081, got %+v", got.daemonStatus)
+	}
+
+	// Pressing 'p' inside viewDaemon lets user pick a custom port (9090)
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyF4})
+	got = u.(AppModel)
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	got = u.(AppModel)
+	if !got.showPortModal {
+		t.Fatalf("expected 'p' in viewDaemon to open port modal")
+	}
+	got.portInput = nil
+	sendRunesToApp := func(model AppModel, s string) AppModel {
+		for _, r := range s {
+			um, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+			model = um.(AppModel)
+		}
+		return model
+	}
+	got = sendRunesToApp(got, "9090")
+	u, cmd = got.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	got = u.(AppModel)
+	res = cmd()
+	u, _ = got.Update(res)
+	got = u.(AppModel)
+	if got.daemonStatus.ListenAddr != ":9090" {
+		t.Fatalf("expected updated ListenAddr=:9090, got %q", got.daemonStatus.ListenAddr)
 	}
 }
