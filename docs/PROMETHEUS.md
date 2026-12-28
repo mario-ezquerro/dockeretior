@@ -32,7 +32,7 @@ sudo dnf install dockeretior
 ### Desde un RPM descargado de GitHub Releases
 
 ```bash
-sudo dnf install ./dockeretior-1.5.2-1.x86_64.rpm
+sudo dnf install ./dockeretior-1.6.0-1.x86_64.rpm
 ```
 
 ### Compilar el RPM localmente
@@ -40,7 +40,7 @@ sudo dnf install ./dockeretior-1.5.2-1.x86_64.rpm
 ```bash
 go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
 make rpm
-sudo dnf install ./dist/dockeretior-1.5.2-1.x86_64.rpm
+sudo dnf install ./dist/dockeretior-1.6.0-1.x86_64.rpm
 ```
 
 ---
@@ -230,6 +230,11 @@ Etiquetas comunes: `id`, `name`, `image`, `state`, `compose_project`, `compose_s
 | `container_spec_memory_limit_bytes` | Gauge | Límite cgroup configurado (`0` = sin límite) |
 | `container_network_receive_bytes_total` / `transmit_bytes_total` | Counter | Tráfico RX/TX (etiqueta extra `interface`) |
 | `container_network_receive_packets_total` / `transmit_packets_total` | Counter | Paquetes RX/TX (etiqueta extra `interface`) |
+| `container_network_receive_errors_total` / `transmit_errors_total` | Counter | Errores RX/TX por interfaz (`interface`) |
+| `container_network_receive_packets_dropped_total` / `transmit_packets_dropped_total` | Counter | Paquetes descartados RX/TX por interfaz (`interface`) |
+| `container_network_sockets` | Gauge | Sockets activos del contenedor por estado TCP/UDP (`state`; solo Linux `/proc/<pid>/net`) |
+| `container_network_external_connections` | Gauge | Sockets activos conectados a IPs públicas externas (solo Linux `/proc/<pid>/net`) |
+| `container_network_tcp_retransmits_total` | Counter | Segmentos TCP retransmitidos dentro del namespace del contenedor (solo Linux `/proc/<pid>/net`) |
 | `container_fs_reads_bytes_total` / `writes_bytes_total` | Counter | Block I/O lectura/escritura |
 | `container_processes` | Gauge | PIDs activos dentro del contenedor |
 | `container_running` | Gauge | `1` si está en ejecución, `0` si no |

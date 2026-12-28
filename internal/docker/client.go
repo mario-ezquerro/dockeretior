@@ -138,6 +138,53 @@ func (c *Client) InspectContainer(ctx context.Context, id string) (types.Contain
 	return c.cli.ContainerInspect(ctx, id)
 }
 
+// ListNetworks returns all networks configured in the Docker engine.
+func (c *Client) ListNetworks(ctx context.Context) ([]types.NetworkResource, error) {
+	return c.cli.NetworkList(ctx, types.NetworkListOptions{})
+}
+
+const maxExecOutputBytes = 256 << 10 // 256 KiB cap for non-interactive exec probes
+
+// ExecCommand executes a non-interactive command inside a running container and returns its stdout.
+func (c *Client) ExecCommand(ctx context.Context, id string, cmd []string) (string, error) {
+	resp, err := c.cli.ContainerExecCreate(ctx, id, types.ExecConfig{
+		AttachStdout: true,
+		AttachStderr: true,
+		Tty:          false,
+		Cmd:          cmd,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	hijack, err := c.cli.ContainerExecAttach(ctx, resp.ID, types.ExecStartCheck{Tty: false})
+	if err != nil {
+		return "", err
+	}
+	defer hijack.Close()
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			hijack.Close()
+		case <-done:
+		}
+	}()
+
+	var stdout, stderr bytes.Buffer
+	limited := io.LimitReader(hijack.Reader, maxExecOutputBytes)
+	_, copyErr := stdcopy.StdCopy(&stdout, &stderr, limited)
+	if copyErr != nil && stdout.Len() == 0 {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", copyErr
+	}
+	return stdout.String(), nil
+}
+
 // GetContainerLogs returns a stream of stdout/stderr logs for a given container.
 func (c *Client) GetContainerLogs(ctx context.Context, id string, tail string) (io.ReadCloser, error) {
 	opts := container.LogsOptions{

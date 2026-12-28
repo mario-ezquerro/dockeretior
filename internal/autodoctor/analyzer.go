@@ -453,6 +453,21 @@ func RunAuditWithOptions(ctx context.Context, cli docker.API, opts AuditOptions)
 				if metrics, err := cli.FetchContainerMetrics(ctx, c); err == nil && metrics != nil {
 					memUsage = metrics.MemUsage
 					cpuPct = metrics.CPUPercent
+					netErrDrop := metrics.NetRxErrors + metrics.NetTxErrors + metrics.NetRxDropped + metrics.NetTxDropped
+					if netErrDrop > 0 {
+						shortID := c.ID[:min(12, len(c.ID))]
+						issues = append(issues, Issue{
+							ID:             fmt.Sprintf("net_err_%s", shortID),
+							Category:       CategoryContainer,
+							Severity:       SeverityWarning,
+							Title:          fmt.Sprintf("Errores o paquetes descartados de red en '%s' (%d)", name, netErrDrop),
+							Target:         name,
+							Description:    fmt.Sprintf("Se registran %d errores/drops en las interfaces de red del contenedor.", netErrDrop),
+							RootCause:      fmt.Sprintf("RX err=%d drop=%d, TX err=%d drop=%d.", metrics.NetRxErrors, metrics.NetRxDropped, metrics.NetTxErrors, metrics.NetTxDropped),
+							Recommendation: "Abre el análisis de red del contenedor con [w] (o 'dockeretior --net " + name + "') para inspeccionar conexiones y retransmisiones.",
+							Timestamp:      now,
+						})
+					}
 				}
 			}
 			snap.Containers[name] = history.ContainerSample{

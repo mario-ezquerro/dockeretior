@@ -20,18 +20,20 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/creack/pty"
+	"github.com/docker/docker/api/types"
 	"github.com/mario-ezquerro/dockeretior/internal/alerts"
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/netmon"
 	"github.com/mario-ezquerro/dockeretior/internal/telemetry"
 	"github.com/mario-ezquerro/dockeretior/internal/tui"
 	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"golang.org/x/term"
 )
 
-const appVersion = "1.5.2"
+const appVersion = "1.6.0"
 
 const (
 	sshBlockStart = "# >>> dockeretior ssh >>>"
@@ -439,6 +441,7 @@ TELEMETRÍA OPENTELEMETRY / PROMETHEUS (sin web UI):
 
 DIAGNÓSTICO Y UTILIDADES:
   --doctor                  Ejecuta AutoDoctor y muestra el informe de salud en consola
+  --net [contenedor]        Analiza conexiones, tráfico, puertos, DNS y anomalías de red
   --compose [ruta]          Muestra el mapa topológico ASCII de Docker Compose
   --test-alert              Envía una alerta de prueba a Webhook / Telegram
   --debug-keys              Muestra los bytes exactos enviados por el teclado
@@ -455,6 +458,8 @@ VARIABLES DE ENTORNO:
 EJEMPLOS:
   dockeretior                                     # Residente SSH/PTY (Ctrl+\, F12, Ctrl+Alt+Espacio)
   dockeretior --tui                               # Menú principal directo
+  dockeretior --net                               # Tabla de red de contenedores activos
+  dockeretior --net nginx                         # Análisis profundo de red de un contenedor
   dockeretior --notepad /etc/docker/daemon.json   # Editar fichero con Notepad
   dockeretior --daemon --port-telemetri 9090      # Exportador OTel/Prometheus en :9090/metrics
   dockeretior --daemon --port-telemetry 8080 --auto-port=false
@@ -475,6 +480,8 @@ func main() {
 	sshDisableFlag := flag.Bool("ssh-disable", false, "Desactiva el inicio residente automático en sesiones SSH para el usuario actual")
 	debugKeys := flag.Bool("debug-keys", false, "Modo diagnóstico: muestra los bytes exactos enviados por el teclado")
 	doctorFlag := flag.Bool("doctor", false, "Ejecuta AutoDoctor y muestra el informe de salud del servidor en consola")
+	netFlag := flag.Bool("net", false, "Analiza la actividad y funciones de red de los contenedores (nombre/ID opcional)")
+	flag.BoolVar(netFlag, "network", false, "Alias de --net")
 	composeFlag := flag.Bool("compose", false, "Analiza y muestra el mapa topológico del archivo Compose local (o ruta indicada)")
 	testAlertFlag := flag.Bool("test-alert", false, "Envía una notificación de prueba a los webhooks/Telegram configurados")
 	daemonFlag := flag.Bool("daemon", false, "Ejecuta el servidor OpenTelemetry/Prometheus en primer plano (puerto cAdvisor :8080, sin web UI)")
@@ -687,6 +694,22 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("dockeretior daemon detenido limpiamente.")
+		return
+	}
+
+	if *netFlag {
+		if dockerAPI == nil {
+			fmt.Println("❌ Error: No se puede conectar al socket de Docker.")
+			os.Exit(1)
+		}
+		selector := ""
+		if flag.NArg() > 0 {
+			selector = flag.Arg(0)
+		}
+		if err := runNetworkCLI(context.Background(), dockerAPI, selector); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -1266,4 +1289,74 @@ func printDoctorCLIReport(rep *autodoctor.HealthReport) {
 		fmt.Printf("   o por consola: docker image prune && docker builder prune\n")
 	}
 	fmt.Println("================================================================================")
+}
+
+func runNetworkCLI(ctx context.Context, cli docker.API, selector string) error {
+	all, err := cli.ListContainers(ctx, true)
+	if err != nil {
+		return fmt.Errorf("error listando contenedores: %w", err)
+	}
+	analyzer := netmon.NewAnalyzer()
+
+	if strings.TrimSpace(selector) != "" {
+		target, found := findContainerBySelector(all, selector)
+		if !found {
+			return fmt.Errorf("no se encontró ningún contenedor que coincida con %q", selector)
+		}
+		rep, aErr := analyzer.AnalyzeContainer(ctx, cli, target, all, true)
+		if aErr != nil {
+			return aErr
+		}
+		fmt.Print(netmon.RenderCLIReport(rep))
+		return nil
+	}
+
+	var running []types.Container
+	for _, c := range all {
+		if strings.EqualFold(c.State, "running") {
+			running = append(running, c)
+		}
+	}
+	targets := running
+	if len(targets) == 0 {
+		targets = all
+	}
+	reports := make([]*netmon.Report, 0, len(targets))
+	for _, c := range targets {
+		if rep, aErr := analyzer.AnalyzeContainer(ctx, cli, c, all, false); aErr == nil {
+			reports = append(reports, rep)
+		}
+	}
+	fmt.Print(netmon.RenderCLISummaryTable(reports))
+	fmt.Println("\nUsa: dockeretior --net <nombre-o-id> para el análisis detallado de un contenedor.")
+	return nil
+}
+
+func findContainerBySelector(containers []types.Container, selector string) (types.Container, bool) {
+	sel := strings.TrimSpace(strings.TrimPrefix(selector, "/"))
+	selLower := strings.ToLower(sel)
+
+	// 1. Exact name match
+	for _, c := range containers {
+		for _, n := range c.Names {
+			if strings.TrimPrefix(n, "/") == sel {
+				return c, true
+			}
+		}
+	}
+	// 2. Exact ID or ID prefix (>=3 chars)
+	for _, c := range containers {
+		if c.ID == sel || (len(sel) >= 3 && strings.HasPrefix(strings.ToLower(c.ID), selLower)) {
+			return c, true
+		}
+	}
+	// 3. Case-insensitive substring on name
+	for _, c := range containers {
+		for _, n := range c.Names {
+			if strings.Contains(strings.ToLower(strings.TrimPrefix(n, "/")), selLower) {
+				return c, true
+			}
+		}
+	}
+	return types.Container{}, false
 }

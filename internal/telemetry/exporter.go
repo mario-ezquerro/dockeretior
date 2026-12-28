@@ -12,6 +12,7 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/mario-ezquerro/dockeretior/internal/autodoctor"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/netmon"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -56,7 +57,7 @@ func (c Config) withDefaults() Config {
 		c.AuditInterval = defaultAuditInterval
 	}
 	if c.Version == "" {
-		c.Version = "1.5.2"
+		c.Version = "1.6.0"
 	}
 	return c
 }
@@ -64,6 +65,7 @@ func (c Config) withDefaults() Config {
 // ContainerTelemetry holds cached per-container metrics and inspection metadata.
 type ContainerTelemetry struct {
 	Metrics      *docker.ContainerMetrics
+	NetSummary   netmon.QuickNetSummary
 	RestartCount int
 	OOMKilled    bool
 	LastSeenUnix float64
@@ -224,6 +226,9 @@ func (e *Exporter) RefreshNow(ctx context.Context, forceAudit bool) {
 				ct.RestartCount = insp.RestartCount
 				if insp.State != nil {
 					ct.OOMKilled = insp.State.OOMKilled
+					if insp.State.Running && insp.State.Pid > 0 {
+						ct.NetSummary = netmon.QuickHostProcSummary(insp.State.Pid)
+					}
 				}
 			}
 			results[idx] = ct
@@ -458,6 +463,34 @@ func (e *Exporter) registerInstruments() error {
 	if err != nil {
 		return err
 	}
+	cNetRxErrs, err := meter.Float64ObservableCounter("container_network_receive_errors", metric.WithDescription("Cumulative receive errors on container network interface."))
+	if err != nil {
+		return err
+	}
+	cNetTxErrs, err := meter.Float64ObservableCounter("container_network_transmit_errors", metric.WithDescription("Cumulative transmit errors on container network interface."))
+	if err != nil {
+		return err
+	}
+	cNetRxDrop, err := meter.Float64ObservableCounter("container_network_receive_packets_dropped", metric.WithDescription("Cumulative received packets dropped by container network interface."))
+	if err != nil {
+		return err
+	}
+	cNetTxDrop, err := meter.Float64ObservableCounter("container_network_transmit_packets_dropped", metric.WithDescription("Cumulative transmitted packets dropped by container network interface."))
+	if err != nil {
+		return err
+	}
+	cNetSockets, err := meter.Int64ObservableGauge("container_network_sockets", metric.WithDescription("Active sockets inside container network namespace grouped by state."))
+	if err != nil {
+		return err
+	}
+	cNetExternal, err := meter.Int64ObservableGauge("container_network_external_connections", metric.WithDescription("Number of container sockets connected to external public IPs."))
+	if err != nil {
+		return err
+	}
+	cNetRetrans, err := meter.Float64ObservableCounter("container_network_tcp_retransmits", metric.WithDescription("Cumulative TCP retransmitted segments in container network namespace."))
+	if err != nil {
+		return err
+	}
 	cFSReads, err := meter.Float64ObservableCounter("container_fs_reads_bytes", metric.WithDescription("Cumulative block I/O bytes read by container."))
 	if err != nil {
 		return err
@@ -664,13 +697,30 @@ func (e *Exporter) registerInstruments() error {
 					o.ObserveFloat64(cNetTxBytes, float64(ni.TxBytes), netAttrs)
 					o.ObserveFloat64(cNetRxPkts, float64(ni.RxPackets), netAttrs)
 					o.ObserveFloat64(cNetTxPkts, float64(ni.TxPackets), netAttrs)
+					o.ObserveFloat64(cNetRxErrs, float64(ni.RxErrors), netAttrs)
+					o.ObserveFloat64(cNetTxErrs, float64(ni.TxErrors), netAttrs)
+					o.ObserveFloat64(cNetRxDrop, float64(ni.RxDropped), netAttrs)
+					o.ObserveFloat64(cNetTxDrop, float64(ni.TxDropped), netAttrs)
 				}
-			} else if m.NetRxBytes > 0 || m.NetTxBytes > 0 {
+			} else if m.NetRxBytes > 0 || m.NetTxBytes > 0 || m.NetRxErrors > 0 || m.NetTxErrors > 0 || m.NetRxDropped > 0 || m.NetTxDropped > 0 {
 				netAttrs := metric.WithAttributes(append(append([]attribute.KeyValue{}, baseAttrs...), attribute.String("interface", "total"))...)
 				o.ObserveFloat64(cNetRxBytes, float64(m.NetRxBytes), netAttrs)
 				o.ObserveFloat64(cNetTxBytes, float64(m.NetTxBytes), netAttrs)
 				o.ObserveFloat64(cNetRxPkts, float64(m.NetRxPackets), netAttrs)
 				o.ObserveFloat64(cNetTxPkts, float64(m.NetTxPackets), netAttrs)
+				o.ObserveFloat64(cNetRxErrs, float64(m.NetRxErrors), netAttrs)
+				o.ObserveFloat64(cNetTxErrs, float64(m.NetTxErrors), netAttrs)
+				o.ObserveFloat64(cNetRxDrop, float64(m.NetRxDropped), netAttrs)
+				o.ObserveFloat64(cNetTxDrop, float64(m.NetTxDropped), netAttrs)
+			}
+
+			if ct.NetSummary.OK {
+				for st, cnt := range ct.NetSummary.StateCounts {
+					stAttrs := metric.WithAttributes(append(append([]attribute.KeyValue{}, baseAttrs...), attribute.String("state", st))...)
+					o.ObserveInt64(cNetSockets, int64(cnt), stAttrs)
+				}
+				o.ObserveInt64(cNetExternal, int64(ct.NetSummary.ExternalCount), optBase)
+				o.ObserveFloat64(cNetRetrans, float64(ct.NetSummary.TCPRetransSegs), optBase)
 			}
 		}
 
@@ -715,7 +765,8 @@ func (e *Exporter) registerInstruments() error {
 		nodeNetRxBytes, nodeNetTxBytes, nodeNetRxPkts, nodeNetTxPkts, nodeNetRxErrs, nodeNetTxErrs, nodeNetRxDrop, nodeNetTxDrop,
 		nodeUptime, nodeFDAlloc, nodeFDMax, nodeUname,
 		cCPUSeconds, cCPUPercent, cMemUsage, cMemWorkingSet, cMemCache, cMemMax, cMemLimit,
-		cNetRxBytes, cNetTxBytes, cNetRxPkts, cNetTxPkts, cFSReads, cFSWrites,
+		cNetRxBytes, cNetTxBytes, cNetRxPkts, cNetTxPkts, cNetRxErrs, cNetTxErrs, cNetRxDrop, cNetTxDrop,
+		cNetSockets, cNetExternal, cNetRetrans, cFSReads, cFSWrites,
 		cProcs, cRunning, cOOMKilled, cLastSeen, cRestarts,
 		dtUp, dtScrapeDur, dtScore, dtIssues, dtContainersCount, dtStorageBytes, dtReclaimBytes,
 	)

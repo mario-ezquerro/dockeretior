@@ -21,11 +21,15 @@ func writeTestFile(path, content string) error {
 }
 
 type stubDockerAPI struct {
-	containers []types.Container
-	stopCalls  int
-	startCalls int
-	logsText   string
-	inspect    types.ContainerJSON
+	containers  []types.Container
+	stopCalls   int
+	startCalls  int
+	logsText    string
+	inspect     types.ContainerJSON
+	inspects    map[string]types.ContainerJSON
+	networks    []types.NetworkResource
+	execOutputs map[string]string
+	execFn      func(ctx context.Context, id string, cmd []string) (string, error)
 }
 
 func (s *stubDockerAPI) ListContainers(context.Context, bool) ([]types.Container, error) {
@@ -45,8 +49,25 @@ func (s *stubDockerAPI) UnpauseContainer(context.Context, string) error { return
 func (s *stubDockerAPI) RemoveContainer(context.Context, string, bool) error {
 	return nil
 }
-func (s *stubDockerAPI) InspectContainer(context.Context, string) (types.ContainerJSON, error) {
+func (s *stubDockerAPI) InspectContainer(_ context.Context, id string) (types.ContainerJSON, error) {
+	if s.inspects != nil {
+		if v, ok := s.inspects[id]; ok {
+			return v, nil
+		}
+	}
 	return s.inspect, nil
+}
+func (s *stubDockerAPI) ListNetworks(context.Context) ([]types.NetworkResource, error) {
+	return s.networks, nil
+}
+func (s *stubDockerAPI) ExecCommand(ctx context.Context, id string, cmd []string) (string, error) {
+	if s.execFn != nil {
+		return s.execFn(ctx, id, cmd)
+	}
+	if s.execOutputs != nil {
+		return s.execOutputs[id], nil
+	}
+	return "", nil
 }
 func (s *stubDockerAPI) GetContainerLogs(context.Context, string, string) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader(s.logsText)), nil
@@ -552,5 +573,105 @@ func TestResumeForOverlayPreservesActiveViewAndNotepad(t *testing.T) {
 	rendered := resumed.View()
 	if !strings.Contains(rendered, "docker ps") {
 		t.Fatalf("expected underlying shell text 'docker ps' to remain visible behind centered menu")
+	}
+}
+
+func TestNetworkViewNavigationAndState(t *testing.T) {
+	stub := &stubDockerAPI{
+		containers: []types.Container{
+			{ID: "c11111111111", Names: []string{"/web"}, State: "running", Image: "nginx:alpine"},
+			{ID: "c22222222222", Names: []string{"/api"}, State: "running", Image: "my/api:1.0"},
+		},
+		execOutputs: map[string]string{
+			"c11111111111": "===TCP===\n  sl  local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 10\n   1: 020012AC:C000 08080808:01BB 01 00000000:00000000 00:00000000 00000000 0 0 11\n",
+			"c22222222222": "===TCP===\n  sl  local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 20\n",
+		},
+	}
+
+	m := NewAppWithOptions(stub, t.TempDir(), AppOptions{
+		SupervisorMode:    true,
+		DisableAutoAlerts: true,
+	})
+	m.width = 100
+	m.height = 30
+
+	// Open network analysis via F8 from main menu
+	u, cmd := m.Update(tea.KeyMsg{Type: tea.KeyF8})
+	got := u.(AppModel)
+	if got.state != viewNetwork || cmd == nil {
+		t.Fatalf("expected viewNetwork and fetch cmd on F8, got state=%d cmd=%v", got.state, cmd)
+	}
+	res := cmd()
+	u, _ = got.Update(res)
+	got = u.(AppModel)
+	if got.netReport == nil || got.netReport.Name != "web" {
+		t.Fatalf("expected web network report, got %+v", got.netReport)
+	}
+
+	// Switch tabs with 1..4 and Tab
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	got = u.(AppModel)
+	if got.netTab != 1 {
+		t.Errorf("expected netTab=1, got %d", got.netTab)
+	}
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyTab})
+	got = u.(AppModel)
+	if got.netTab != 2 {
+		t.Errorf("expected netTab=2 after Tab, got %d", got.netTab)
+	}
+
+	// Cycle filter with 'f'
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	got = u.(AppModel)
+	if got.netFilter != 1 {
+		t.Errorf("expected netFilter=1, got %d", got.netFilter)
+	}
+
+	// Toggle DNS with 'd'
+	u, cmd = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	got = u.(AppModel)
+	if !got.netResolveDNS || cmd == nil {
+		t.Errorf("expected netResolveDNS=true and refresh cmd on 'd'")
+	}
+
+	// Switch container with Right arrow
+	u, cmd = got.Update(tea.KeyMsg{Type: tea.KeyRight})
+	got = u.(AppModel)
+	if got.cursor != 1 || cmd == nil {
+		t.Fatalf("expected cursor=1 and fetch cmd on Right, got cursor=%d cmd=%v", got.cursor, cmd)
+	}
+	res = cmd()
+	u, _ = got.Update(res)
+	got = u.(AppModel)
+	if got.netReport == nil || got.netReport.Name != "api" {
+		t.Fatalf("expected api network report after Right, got %+v", got.netReport)
+	}
+
+	// ResumeForOverlay preserves viewNetwork & active tab
+	sc := vtscreen.New(100, 30)
+	resumed := got.ResumeForOverlay(t.TempDir(), sc.Snapshot(), 100, 30)
+	if resumed.state != viewNetwork || resumed.netTab != 2 {
+		t.Fatalf("expected ResumeForOverlay to preserve viewNetwork tab 2, got state=%d tab=%d", resumed.state, resumed.netTab)
+	}
+
+	// Esc returns to viewMenu
+	u, _ = resumed.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.state != viewMenu {
+		t.Fatalf("expected Esc to return to viewMenu, got %d", got.state)
+	}
+
+	// From Containers, 'w' opens viewNetwork and Esc returns to viewContainers
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyF2})
+	got = u.(AppModel)
+	u, cmd = got.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	got = u.(AppModel)
+	if got.state != viewNetwork || cmd == nil {
+		t.Fatalf("expected 'w' in Containers to open viewNetwork")
+	}
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.state != viewContainers {
+		t.Fatalf("expected Esc to return to viewContainers, got %d", got.state)
 	}
 }

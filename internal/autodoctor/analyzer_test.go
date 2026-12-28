@@ -39,6 +39,12 @@ func (f *fakeDockerAPI) RemoveContainer(context.Context, string, bool) error {
 func (f *fakeDockerAPI) InspectContainer(_ context.Context, id string) (types.ContainerJSON, error) {
 	return f.inspects[id], nil
 }
+func (f *fakeDockerAPI) ListNetworks(context.Context) ([]types.NetworkResource, error) {
+	return nil, nil
+}
+func (f *fakeDockerAPI) ExecCommand(context.Context, string, []string) (string, error) {
+	return "", nil
+}
 func (f *fakeDockerAPI) GetContainerLogs(context.Context, string, string) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("")), nil
 }

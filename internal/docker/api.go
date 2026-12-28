@@ -18,6 +18,8 @@ type API interface {
 	UnpauseContainer(ctx context.Context, id string) error
 	RemoveContainer(ctx context.Context, id string, force bool) error
 	InspectContainer(ctx context.Context, id string) (types.ContainerJSON, error)
+	ListNetworks(ctx context.Context) ([]types.NetworkResource, error)
+	ExecCommand(ctx context.Context, id string, cmd []string) (string, error)
 	GetContainerLogs(ctx context.Context, id string, tail string) (io.ReadCloser, error)
 	FetchContainerLogs(ctx context.Context, id string, tail string) (string, error)
 	FetchContainerMetrics(ctx context.Context, cInfo types.Container) (*ContainerMetrics, error)

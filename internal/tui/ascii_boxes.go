@@ -338,21 +338,28 @@ func RenderNetworkWindow(m *docker.ContainerMetrics, width int, targetHeight int
 
 	rxStr := ncGreenStyle.Render(docker.FormatBytes(m.NetRxBytes))
 	txStr := lipgloss.NewStyle().Bold(true).Foreground(NCBrightCyan).Background(NCBlue).Render(docker.FormatBytes(m.NetTxBytes))
+	rxRate := docker.FormatRate(m.NetRxRateBps)
+	txRate := docker.FormatRate(m.NetTxRateBps)
+	errDrop := m.NetRxErrors + m.NetTxErrors + m.NetRxDropped + m.NetTxDropped
 
 	var lines []string
 	if targetHeight <= 4 {
 		lines = []string{
-			ncWhiteStyle.Render("▼ RX: ") + rxStr + ncPlainStyle.Render(" │ ▲ TX: ") + txStr,
-			ncPlainStyle.Render(fmt.Sprintf("Pkts: RX %s │ TX %s", docker.FormatPackets(m.NetRxPackets), docker.FormatPackets(m.NetTxPackets))),
+			ncWhiteStyle.Render("▼") + rxStr + ncDimStyle.Render(" "+rxRate) + ncPlainStyle.Render(" │ ▲") + txStr + ncDimStyle.Render(" "+txRate),
+			ncPlainStyle.Render(fmt.Sprintf("Pkts: %s / %s  [w:Red]", docker.FormatPackets(m.NetRxPackets), docker.FormatPackets(m.NetTxPackets))),
 		}
 	} else {
 		lines = []string{
-			ncWhiteStyle.Render("Tráfico RX (↓): ") + rxStr + ncPlainStyle.Render(fmt.Sprintf(" (%s)", docker.FormatPackets(m.NetRxPackets))),
-			ncWhiteStyle.Render("Tráfico TX (↑): ") + txStr + ncPlainStyle.Render(fmt.Sprintf(" (%s)", docker.FormatPackets(m.NetTxPackets))),
-			ncWhiteStyle.Render("Total Red     : ") + ncPlainStyle.Render(docker.FormatBytes(m.NetRxBytes+m.NetTxBytes)),
+			ncWhiteStyle.Render("▼ RX: ") + rxStr + ncGreenStyle.Render(" ("+rxRate+")"),
+			ncWhiteStyle.Render("▲ TX: ") + txStr + ncPlainStyle.Render(" ("+txRate+")"),
+			ncPlainStyle.Render(fmt.Sprintf("Pkts: RX %s │ TX %s", docker.FormatPackets(m.NetRxPackets), docker.FormatPackets(m.NetTxPackets))),
 		}
 		if targetHeight >= 6 {
-			lines = append(lines, ncWhiteStyle.Render("Flujo Red     : ")+ncPlainStyle.Render("▼ RX ")+rxStr+ncPlainStyle.Render(" │ ▲ TX ")+txStr)
+			if errDrop > 0 {
+				lines = append(lines, ncYellowStyle.Render(fmt.Sprintf("⚠ Err/Drop: %d  [w: Análisis Red]", errDrop)))
+			} else {
+				lines = append(lines, ncDimStyle.Render("Total: "+docker.FormatBytes(m.NetRxBytes+m.NetTxBytes)+" │ [w: Análisis Red]"))
+			}
 		}
 	}
 

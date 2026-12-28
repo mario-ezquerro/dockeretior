@@ -147,11 +147,11 @@ func RenderHelpModal(width int) string {
 	}
 
 	lines := []string{
-		titleStyle.Render("DOCKERETIOR v1.5.2 - ATAJOS DE TECLADO"),
+		titleStyle.Render("DOCKERETIOR v1.6.0 - ATAJOS DE TECLADO"),
 		ncDividerSentinel,
-		secStyle.Render(" Menú Principal (F1-F7) y Residente SSH:"),
+		secStyle.Render(" Menú Principal (F1-F8) y Residente SSH:"),
 		formatRow("Ctrl+\\ / F12", "Mostrar u ocultar menú (conserva pantalla actual)"),
-		formatRow("F1..F7", "Ayuda, Contenedores, Notepad, Daemon, Doctor, Compose, Info"),
+		formatRow("F1..F8", "Ayuda, Conten, Notepad, Daemon, Doctor, Compose, Info, Red"),
 		formatRow("Ctrl+Q", "Salir completamente del supervisor residente"),
 		ncDividerSentinel,
 		secStyle.Render(" Panel de Contenedores:"),
@@ -165,7 +165,7 @@ func RenderHelpModal(width int) string {
 		formatRow("F8 / x / 8", "Borrar contenedor (confirmar o forzar con f)"),
 		formatRow("F9 / i / 9", "Inspeccionar configuración JSON"),
 		formatRow("F10 / q / Esc", "Salir (en supervisor: volver a la shell)"),
-		formatRow("n / a / c / o", "Notepad / AutoDoctor / Compose / Daemon OTel"),
+		formatRow("w / n / a / c / o", "Red / Notepad / AutoDoctor / Compose / Daemon OTel"),
 		ncDividerSentinel,
 		ncDimStyle.Render("Pulsa [Esc] o [F1] para cerrar esta ayuda."),
 	}

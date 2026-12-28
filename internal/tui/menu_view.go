@@ -25,6 +25,7 @@ var mainMenuItems = []mainMenuItem{
 	{FKey: "F5", Key: "a", Label: "AutoDoctor - Diagnóstico"},
 	{FKey: "F6", Key: "c", Label: "Docker Compose & Topología"},
 	{FKey: "F7", Key: "d", Label: "Info Docker Daemon & Host"},
+	{FKey: "F8", Key: "w", Label: "Análisis de Red (Conexiones)"},
 	{FKey: "Esc", Key: "F10", Label: "Salir / Volver a la Shell"},
 }
 
@@ -70,7 +71,7 @@ func renderMainMenuView(
 		itemLabel := item.Label
 		if i == 3 && addr != ":8080" {
 			itemLabel = fmt.Sprintf("Daemon OpenTelemetry (%s)", addr)
-		} else if i == 7 && supervisorMode {
+		} else if i == len(mainMenuItems)-1 && supervisorMode {
 			itemLabel = "Ocultar / Volver a la Shell"
 		}
 		lblAvail := innerW - 3 - 2 - runewidth.StringWidth(hCol) - 2
@@ -156,13 +157,13 @@ func renderMainMenuView(
 		fKeyStyle.Render("[i]") + labelStyle.Render("Inst")
 	boxLines = append(boxLines, padOrTruncateBg(daemonLine2, innerW, NCBlue))
 
-	popupRaw := DrawDoubleBox("DOCKERETIOR v1.5.2", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
+	popupRaw := DrawDoubleBox("DOCKERETIOR v1.6.0", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
 	popupLines := strings.Split(popupRaw, "\n")
 
 	// Status/hint line + classic bottom function-key strip
-	hintText := " ↑↓-Mover  Enter/F1-F7-Elegir  s/r/e/p/i-Daemon  Esc-Salir  Ctrl+Q-Cerrar"
+	hintText := " ↑↓-Mover  Enter/F1-F8-Elegir  s/r/e/p/i-Daemon  Esc-Salir  Ctrl+Q-Cerrar"
 	if supervisorMode {
-		hintText = " ↑↓-Mover  Enter/F1-F7-Elegir  s/r/e/p/i-Daemon  Esc/Ctrl+\\-Ocultar  Ctrl+Q-Salir"
+		hintText = " ↑↓-Mover  Enter/F1-F8-Elegir  s/r/e/p/i-Daemon  Esc/Ctrl+\\-Ocultar  Ctrl+Q-Salir"
 	}
 	if statusMsg != "" {
 		hintText = " ⚡ " + statusMsg
@@ -177,6 +178,7 @@ func renderMainMenuView(
 		{Key: "F5", Label: "Doctor"},
 		{Key: "F6", Label: "Compose"},
 		{Key: "F7", Label: "Info"},
+		{Key: "F8", Label: "Red"},
 		{Key: "F10", Label: "Salir"},
 	}, width)
 
@@ -232,7 +234,7 @@ func renderMainMenuView(
 	if healthReport != nil {
 		healthPart = fmt.Sprintf(" │ Salud: %d/100", healthReport.HealthScore)
 	}
-	topText := fmt.Sprintf(" DOCKERETIOR v1.5.2 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
+	topText := fmt.Sprintf(" DOCKERETIOR v1.6.0 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
 	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
 	bodyHeight := height - 3 // header(1) + status(1) + fnBar(1)

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/pkg/stdcopy"
@@ -145,7 +146,8 @@ func TestParseContainerStats(t *testing.T) {
 			PidsStats: types.PidsStats{Current: 7},
 		},
 		Networks: map[string]types.NetworkStats{
-			"eth0": {RxBytes: 500, TxBytes: 900, RxPackets: 5, TxPackets: 9},
+			"eth0": {RxBytes: 500, TxBytes: 900, RxPackets: 5, TxPackets: 9, RxErrors: 2, TxErrors: 1, RxDropped: 3, TxDropped: 4},
+			"eth1": {RxBytes: 100, TxBytes: 200, RxPackets: 1, TxPackets: 2, RxErrors: 1, TxErrors: 0, RxDropped: 0, TxDropped: 1},
 		},
 	}
 
@@ -169,8 +171,75 @@ func TestParseContainerStats(t *testing.T) {
 	if m.MemUsage != 200*1024*1024 || m.MemCache != 100*1024*1024 {
 		t.Errorf("unexpected mem usage/cache: %d / %d", m.MemUsage, m.MemCache)
 	}
-	if m.NetRxBytes != 500 || m.NetTxBytes != 900 || m.BlkRead != 1024 || m.BlkWrite != 2048 || m.PIDs != 7 {
+	if m.NetRxBytes != 600 || m.NetTxBytes != 1100 || m.BlkRead != 1024 || m.BlkWrite != 2048 || m.PIDs != 7 {
 		t.Errorf("unexpected I/O or PIDs: %+v", m)
+	}
+	if m.NetRxErrors != 3 || m.NetTxErrors != 1 || m.NetRxDropped != 3 || m.NetTxDropped != 5 {
+		t.Errorf("unexpected net errors/drops: rxErr=%d txErr=%d rxDrop=%d txDrop=%d",
+			m.NetRxErrors, m.NetTxErrors, m.NetRxDropped, m.NetTxDropped)
+	}
+}
+
+func TestFormatRate(t *testing.T) {
+	tests := []struct {
+		input    float64
+		expected string
+	}{
+		{-5, "0 B/s"},
+		{0, "0 B/s"},
+		{512, "512 B/s"},
+		{1024, "1.0 KB/s"},
+		{2560, "2.5 KB/s"},
+		{1024 * 1024, "1.0 MB/s"},
+		{3 * 1024 * 1024 * 1024, "3.0 GB/s"},
+	}
+	for _, tc := range tests {
+		if got := FormatRate(tc.input); got != tc.expected {
+			t.Errorf("FormatRate(%v) = %q, want %q", tc.input, got, tc.expected)
+		}
+	}
+}
+
+func TestMetricsTracker_RecordNet(t *testing.T) {
+	tracker := NewMetricsTracker()
+	t0 := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+
+	// First sample establishes baseline (0 rates)
+	rxB, txB, rxP, txP, rxS, txS := tracker.RecordNet("c1", 1000, 2000, 10, 20, t0)
+	if rxB != 0 || txB != 0 || rxP != 0 || txP != 0 || len(rxS) != 1 || len(txS) != 1 {
+		t.Fatalf("unexpected baseline: rxB=%v txB=%v rxP=%v txP=%v len=%d/%d", rxB, txB, rxP, txP, len(rxS), len(txS))
+	}
+
+	// Too-close sample (<50ms) returns 0 without panic
+	rxB, txB, _, _, _, _ = tracker.RecordNet("c1", 2000, 4000, 20, 40, t0.Add(10*time.Millisecond))
+	if rxB != 0 || txB != 0 {
+		t.Errorf("expected 0 rates for dt < 50ms, got %v / %v", rxB, txB)
+	}
+
+	// Normal 2s delta
+	t2 := t0.Add(2010 * time.Millisecond)
+	rxB, txB, rxP, txP, _, _ = tracker.RecordNet("c1", 4000, 8000, 30, 60, t2)
+	if math.Abs(rxB-1000) > 1 || math.Abs(txB-2000) > 1 || math.Abs(rxP-5) > 0.1 || math.Abs(txP-10) > 0.1 {
+		t.Errorf("unexpected rates: rxB=%v txB=%v rxP=%v txP=%v", rxB, txB, rxP, txP)
+	}
+
+	// Counter reset must not underflow
+	t3 := t2.Add(2 * time.Second)
+	rxB, txB, rxP, txP, _, _ = tracker.RecordNet("c1", 100, 200, 1, 2, t3)
+	if rxB != 0 || txB != 0 || rxP != 0 || txP != 0 {
+		t.Errorf("expected 0 rates on counter reset, got rxB=%v txB=%v rxP=%v txP=%v", rxB, txB, rxP, txP)
+	}
+
+	// Verify sparkline stays bounded to 20 points and returns a copy
+	for i := 0; i < 25; i++ {
+		_, _, _, _, rxS, txS = tracker.RecordNet("c1", uint64(500+i*100), uint64(600+i*200), uint64(10+i), uint64(20+i), t3.Add(time.Duration(i+1)*time.Second))
+	}
+	if len(rxS) != 20 || len(txS) != 20 {
+		t.Fatalf("expected 20-point sparkline cap, got %d / %d", len(rxS), len(txS))
+	}
+	rxS[0] = -999
+	if tracker.netRxHist["c1"][0] == -999 {
+		t.Errorf("RecordNet must return a copy of sparkline slice")
 	}
 }
 

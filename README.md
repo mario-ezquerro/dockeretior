@@ -21,7 +21,7 @@
 
 ---
 
-## 💡 ¿Qué es Dockeretior v1.5?
+## 💡 ¿Qué es Dockeretior v1.6?
 
 **Dockeretior** (alias `dockereitor`) actúa por defecto como un **supervisor residente de pseudo-terminal (PTY)** en tus sesiones interactivas y conexiones **SSH** (`/etc/profile.d/zz-dockeretior.sh`).
 
@@ -41,8 +41,12 @@ Cuando ocultas el menú con **`Ctrl + \` / `F12`** (o con `Esc`/`F10` en el men�
 
 - 🖥️ **Menú flotante transparente y estética clásica DOS de 16 colores:**
   - En modo residente, el espejo VT100/ANSI embebido (`internal/vtscreen`) mantiene visible tu salida de shell alrededor de la ventana emergente centrada.
-  - Paleta de 16 colores (`#0000AA`, `#00AAAA`, `#55FFFF`, `#FFFF55`, `#FFFFFF`, `#AA0000`), manejada con **`F1`–`F7`** y **`Esc`/`F10`**.
+  - Paleta de 16 colores (`#0000AA`, `#00AAAA`, `#55FFFF`, `#FFFF55`, `#FFFFFF`, `#AA0000`), manejada con **`F1`–`F8`** y **`Esc`/`F10`**.
   - Resumen en vivo del daemon OpenTelemetry y controles rápidos (`s` Start/Stop, `r` Restart, `e` Enable/Disable, `p` Puerto, `i` Install).
+- 🌐 **Análisis profundo de red por contenedor (`F8` / `w` o `dockeretior --net [contenedor]`):**
+  - Inspección directa del namespace `/proc/<pid>/net` en Linux (sin ejecutar nada dentro del contenedor; con fallback automático `exec` para macOS, Docker remoto o `hidepid=2`).
+  - **4 pestañas**: `[1]` Conexiones y sockets (`LISTEN`, `INBOUND`, `OUTBOUND`, `UDP`, filtro `f` y resolución PTR opcional `d`), `[2]` Interfaces, tasas RX/TX en vivo, sparklines, **Peers agregados** y contadores kernel SNMP, `[3]` Redes Docker, verificación real de puertos publicados (`ok` / `loopback_only` / `not_listening`), DNS, rutas y ARP, `[4]` Diagnóstico automático en español (retransmisiones TCP, drops/errores, `CLOSE_WAIT`, `TIME_WAIT`, puertos sensibles expuestos y destinos externos).
+  - Resolución automática de IPs vecinas a nombres de contenedores Docker, `gw:<red>` y `docker-dns`, más atribución `PID/proceso` por inodo.
 - 📝 **Editor de texto integrado `Notepad` (`F3` o `dockeretior --notepad [archivo]`):**
   - Bloc de notas persistente por defecto en `~/.dockeretior/notepad.txt` o edición directa de cualquier archivo de configuración / YAML (`F4`/`e` desde la vista Compose).
   - Si pulsas `Ctrl+\` / `F12` mientras editas, vuelves a la shell **sin cerrar Notepad** y retomas exactamente donde dejaste el cursor al regresar.
@@ -51,13 +55,13 @@ Cuando ocultas el menú con **`Ctrl + \` / `F12`** (o con `Esc`/`F10` en el men�
   - El paquete RPM instala `/etc/profile.d/zz-dockeretior.sh` para activar automáticamente el modo residente solo en sesiones SSH interactivas (nunca afecta a `scp`, `sftp`, `rsync` ni comandos `ssh host cmd`).
   - Control por usuario con `dockeretior --ssh-enable` y `dockeretior --ssh-disable`.
 - 📡 **Daemon OpenTelemetry & Prometheus Headless (`:8080/metrics`, sin web UI):**
-  - Unifica métricas de host (compatibles con [`node_exporter`](https://github.com/prometheus/node_exporter)), métricas de contenedores (compatibles con [`cAdvisor`](https://github.com/google/cadvisor)) y diagnósticos de AutoDoctor usando **OpenTelemetry**.
+  - Unifica métricas de host (compatibles con [`node_exporter`](https://github.com/prometheus/node_exporter)), métricas de contenedores (compatibles con [`cAdvisor`](https://github.com/google/cadvisor), incluyendo errores, drops, sockets por estado, conexiones externas y retransmisiones TCP) y diagnósticos de AutoDoctor usando **OpenTelemetry**.
   - Expone `/metrics` y `/healthz` en `:8080` (sin HTML ni interfaz web), detecta si el puerto está ocupado y permite cambiarlo desde CLI (`--port-telemetri` / `--port-telemetry`), `--auto-port` o la TUI (`p`).
   - Guía completa en [docs/PROMETHEUS.md](docs/PROMETHEUS.md).
 - 🐙 **Docker Compose Visual & Topología de Redes:**
   - Árbol topológico ASCII, matriz de dependencias `depends_on`, `up -d` / `down` y edición directa en **Notepad** con `F4`/`e`.
 - 🩺 **AutoDoctor + Histórico + Alertas:**
-  - Health Score `0-100`, detección de OOMKilled (Exit 137), puertos de BD expuestos, contenedores `--privileged`, limpieza segura (`c`), tendencias locales (`~/.dockeretior/metrics_history.json`) y alertas Slack/Discord/Telegram.
+  - Health Score `0-100`, detección de OOMKilled (Exit 137), puertos de BD expuestos, errores/drops de red, contenedores `--privileged`, limpieza segura (`c`), tendencias locales (`~/.dockeretior/metrics_history.json`) y alertas Slack/Discord/Telegram.
 
 ---
 
@@ -85,6 +89,7 @@ Cuando ocultas el menú con **`Ctrl + \` / `F12`** (o con `Esc`/`F10` en el men�
 | <kbd>F5</kbd> | <kbd>4</kbd> / <kbd>a</kbd> | AutoDoctor (diagnóstico inteligente) |
 | <kbd>F6</kbd> | <kbd>5</kbd> / <kbd>c</kbd> | Docker Compose & Topología |
 | <kbd>F7</kbd> | <kbd>6</kbd> / <kbd>d</kbd> | Información Docker Daemon & Host |
+| <kbd>F8</kbd> | <kbd>7</kbd> / <kbd>w</kbd> | **Análisis de Red** (conexiones, tráfico, peers, puertos, DNS) |
 | <kbd>F10</kbd> | <kbd>Esc</kbd> / <kbd>q</kbd> | Ocultar / Volver a la shell |
 | <kbd>s</kbd> / <kbd>r</kbd> / <kbd>e</kbd> / <kbd>p</kbd> / <kbd>i</kbd> | | Control rápido daemon OTel (Start/Stop, Restart, Enable, Puerto, Install) |
 
@@ -102,7 +107,7 @@ Cuando ocultas el menú con **`Ctrl + \` / `F12`** (o con `Esc`/`F10` en el men�
 | <kbd>F8</kbd> | <kbd>x</kbd> / <kbd>8</kbd> | Borrar contenedor (`y` confirmar, `f` forzar) |
 | <kbd>F9</kbd> | <kbd>i</kbd> / <kbd>9</kbd> | Inspect JSON (con scroll) |
 | <kbd>F10</kbd> | <kbd>q</kbd> / <kbd>Esc</kbd> | Ocultar / Volver a la shell (reanuda aquí) |
-| <kbd>n</kbd> / <kbd>a</kbd> / <kbd>c</kbd> / <kbd>o</kbd> / <kbd>d</kbd> / <kbd>m</kbd> | | Notepad / AutoDoctor / Compose / Daemon OTel / Info / Menú |
+| <kbd>w</kbd> / <kbd>n</kbd> / <kbd>a</kbd> / <kbd>c</kbd> / <kbd>o</kbd> / <kbd>d</kbd> / <kbd>m</kbd> | | Análisis de Red / Notepad / AutoDoctor / Compose / Daemon OTel / Info / Menú |
 
 ---
 
@@ -180,7 +185,7 @@ brew services start dockeretior
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.2/dockeretior-darwin-arm64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.6.0/dockeretior-darwin-arm64.tar.gz
 tar -xzf dockeretior-darwin-arm64.tar.gz
 sudo install -m 755 dockeretior-darwin-arm64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -188,7 +193,7 @@ sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 # sudo xattr -d com.apple.quarantine /usr/local/bin/dockeretior
 
 # Linux Intel (x86_64 / amd64 - estático sin GLIBC)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.5.2/dockeretior-linux-amd64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.6.0/dockeretior-linux-amd64.tar.gz
 tar -xzf dockeretior-linux-amd64.tar.gz
 sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -233,6 +238,8 @@ sudo make install
 
 ```bash
 dockeretior --help                                     # Ayuda completa en español
+dockeretior --net                                      # Resumen de red de contenedores activos
+dockeretior --net nginx                                # Análisis profundo de red (sockets, peers, DNS, rutas)
 dockeretior --doctor                                   # Auditoría AutoDoctor en consola
 dockeretior --compose                                  # Topología ASCII del compose local
 dockeretior --test-alert                               # Probar Webhook / Telegram

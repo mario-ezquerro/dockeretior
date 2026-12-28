@@ -48,6 +48,16 @@ type ContainerMetrics struct {
 	NetTxBytes        uint64
 	NetRxPackets      uint64
 	NetTxPackets      uint64
+	NetRxRateBps      float64
+	NetTxRateBps      float64
+	NetRxPktsPerSec   float64
+	NetTxPktsPerSec   float64
+	NetRxErrors       uint64
+	NetTxErrors       uint64
+	NetRxDropped      uint64
+	NetTxDropped      uint64
+	NetRxSparkline    []float64
+	NetTxSparkline    []float64
 	NetworkInterfaces map[string]NetworkInterfaceMetrics
 	BlkRead           uint64
 	BlkWrite          uint64
@@ -66,20 +76,34 @@ const (
 	metricsTrackerTTL        = 10 * time.Minute
 )
 
-// MetricsTracker keeps historical sparkline points and previous CPU snapshots for containers.
+type netSample struct {
+	rxBytes uint64
+	txBytes uint64
+	rxPkts  uint64
+	txPkts  uint64
+	at      time.Time
+}
+
+// MetricsTracker keeps historical sparkline points and previous CPU/network snapshots for containers.
 type MetricsTracker struct {
-	mu       sync.RWMutex
-	history  map[string][]float64
-	prevCPU  map[string]types.CPUStats
-	lastSeen map[string]time.Time
+	mu        sync.RWMutex
+	history   map[string][]float64
+	prevCPU   map[string]types.CPUStats
+	prevNet   map[string]netSample
+	netRxHist map[string][]float64
+	netTxHist map[string][]float64
+	lastSeen  map[string]time.Time
 }
 
 // NewMetricsTracker constructs an initialized MetricsTracker.
 func NewMetricsTracker() *MetricsTracker {
 	return &MetricsTracker{
-		history:  make(map[string][]float64),
-		prevCPU:  make(map[string]types.CPUStats),
-		lastSeen: make(map[string]time.Time),
+		history:   make(map[string][]float64),
+		prevCPU:   make(map[string]types.CPUStats),
+		prevNet:   make(map[string]netSample),
+		netRxHist: make(map[string][]float64),
+		netTxHist: make(map[string][]float64),
+		lastSeen:  make(map[string]time.Time),
 	}
 }
 
@@ -104,6 +128,60 @@ func (t *MetricsTracker) RecordCPU(id string, val float64) []float64 {
 	res := make([]float64, len(pts))
 	copy(res, pts)
 	return res
+}
+
+// RecordNet computes instantaneous RX/TX rates from the previous sample (guarding dt < 0.05s and counter resets),
+// appends rates to bounded 20-point sparklines, and returns copies of both sparklines.
+func (t *MetricsTracker) RecordNet(id string, rxBytes, txBytes, rxPkts, txPkts uint64, now time.Time) (rxBps, txBps, rxPps, txPps float64, rxSpark, txSpark []float64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if prev, ok := t.prevNet[id]; ok {
+		dt := now.Sub(prev.at).Seconds()
+		if dt >= 0.05 {
+			if rxBytes >= prev.rxBytes {
+				rxBps = float64(rxBytes-prev.rxBytes) / dt
+			}
+			if txBytes >= prev.txBytes {
+				txBps = float64(txBytes-prev.txBytes) / dt
+			}
+			if rxPkts >= prev.rxPkts {
+				rxPps = float64(rxPkts-prev.rxPkts) / dt
+			}
+			if txPkts >= prev.txPkts {
+				txPps = float64(txPkts-prev.txPkts) / dt
+			}
+		}
+	}
+
+	t.prevNet[id] = netSample{
+		rxBytes: rxBytes,
+		txBytes: txBytes,
+		rxPkts:  rxPkts,
+		txPkts:  txPkts,
+		at:      now,
+	}
+	t.lastSeen[id] = now
+
+	rxPts := append(t.netRxHist[id], rxBps)
+	if len(rxPts) > 20 {
+		rxPts = rxPts[len(rxPts)-20:]
+	}
+	t.netRxHist[id] = rxPts
+
+	txPts := append(t.netTxHist[id], txBps)
+	if len(txPts) > 20 {
+		txPts = txPts[len(txPts)-20:]
+	}
+	t.netTxHist[id] = txPts
+
+	t.pruneLocked(now)
+
+	rxSpark = make([]float64, len(rxPts))
+	copy(rxSpark, rxPts)
+	txSpark = make([]float64, len(txPts))
+	copy(txSpark, txPts)
+	return rxBps, txBps, rxPps, txPps, rxSpark, txSpark
 }
 
 // PrevCPU returns the previously recorded CPUStats for a container, if any.
@@ -135,6 +213,9 @@ func (t *MetricsTracker) pruneLocked(now time.Time) {
 			delete(t.lastSeen, id)
 			delete(t.history, id)
 			delete(t.prevCPU, id)
+			delete(t.prevNet, id)
+			delete(t.netRxHist, id)
+			delete(t.netTxHist, id)
 		}
 	}
 }
@@ -272,6 +353,10 @@ func ParseContainerStats(cInfo types.Container, stats types.StatsJSON, prevCPU *
 		metrics.NetTxBytes += netStats.TxBytes
 		metrics.NetRxPackets += netStats.RxPackets
 		metrics.NetTxPackets += netStats.TxPackets
+		metrics.NetRxErrors += netStats.RxErrors
+		metrics.NetTxErrors += netStats.TxErrors
+		metrics.NetRxDropped += netStats.RxDropped
+		metrics.NetTxDropped += netStats.TxDropped
 		metrics.NetworkInterfaces[ifName] = NetworkInterfaceMetrics{
 			RxBytes:   netStats.RxBytes,
 			TxBytes:   netStats.TxBytes,
@@ -306,13 +391,14 @@ func (c *Client) getTracker() *MetricsTracker {
 }
 
 // FetchContainerMetrics retrieves and parses one-shot metrics for a container,
-// tracking consecutive CPUStats samples to report instantaneous CPU usage.
+// tracking consecutive CPUStats and network samples to report instantaneous usage and rates.
 func (c *Client) FetchContainerMetrics(ctx context.Context, cInfo types.Container) (*ContainerMetrics, error) {
 	tracker := c.getTracker()
 	metrics := baseContainerMetrics(cInfo)
 
 	if !metrics.IsRunning {
 		metrics.CPUSparkline = tracker.RecordCPU(cInfo.ID, 0.0)
+		_, _, _, _, metrics.NetRxSparkline, metrics.NetTxSparkline = tracker.RecordNet(cInfo.ID, 0, 0, 0, 0, time.Now())
 		return metrics, nil
 	}
 
@@ -342,6 +428,8 @@ func (c *Client) FetchContainerMetrics(ctx context.Context, cInfo types.Containe
 	metrics = ParseContainerStats(cInfo, stats, prevPtr)
 	tracker.SetPrevCPU(cInfo.ID, stats.CPUStats)
 	metrics.CPUSparkline = tracker.RecordCPU(cInfo.ID, metrics.CPUPercent)
+	metrics.NetRxRateBps, metrics.NetTxRateBps, metrics.NetRxPktsPerSec, metrics.NetTxPktsPerSec, metrics.NetRxSparkline, metrics.NetTxSparkline =
+		tracker.RecordNet(cInfo.ID, metrics.NetRxBytes, metrics.NetTxBytes, metrics.NetRxPackets, metrics.NetTxPackets, metrics.LastUpdated)
 
 	return metrics, nil
 }
@@ -359,6 +447,25 @@ func FormatBytes(b uint64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.2f %s", float64(b)/float64(div), prefixes[exp])
+}
+
+// FormatRate formats a byte-per-second throughput rate into B/s, KB/s, MB/s, or GB/s.
+func FormatRate(bytesPerSec float64) string {
+	if bytesPerSec <= 0 {
+		return "0 B/s"
+	}
+	const unit = 1024.0
+	if bytesPerSec < unit {
+		return fmt.Sprintf("%.0f B/s", bytesPerSec)
+	}
+	prefixes := []string{"KB/s", "MB/s", "GB/s", "TB/s"}
+	val := bytesPerSec / unit
+	exp := 0
+	for val >= unit && exp < len(prefixes)-1 {
+		val /= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %s", val, prefixes[exp])
 }
 
 // FormatPackets formats packet numbers with k suffix when >= 1000.

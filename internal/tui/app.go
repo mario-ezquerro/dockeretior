@@ -17,6 +17,7 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/compose"
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/netmon"
 	"github.com/mario-ezquerro/dockeretior/internal/telemetry"
 	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"golang.org/x/term"
@@ -34,6 +35,7 @@ const (
 	viewAutoDoctor
 	viewDaemon
 	viewNotepad
+	viewNetwork
 )
 
 type tickMsg time.Time
@@ -109,11 +111,18 @@ type daemonPreviewMsg struct {
 	err  error
 }
 
+type networkReportMsg struct {
+	containerID string
+	report      *netmon.Report
+	err         error
+}
+
 // AppOptions configures initial view, supervisor mode, Notepad state, backdrop snapshot, and injectable controllers.
 type AppOptions struct {
 	SupervisorMode    bool
 	StartInContainers bool
 	StartInNotepad    bool
+	StartInNetwork    bool
 	NotepadFile       string
 	SharedNotepad     *NotepadModel
 	Background        *vtscreen.Snapshot
@@ -167,6 +176,14 @@ type AppModel struct {
 	portInput          []rune
 	portAutoStart      bool
 	portModalReason    string
+	netAnalyzer        *netmon.Analyzer
+	netReport          *netmon.Report
+	netContainerID     string
+	netTab             int
+	netFilter          int
+	netScroll          int
+	netResolveDNS      bool
+	netLoading         bool
 	bgSnapshot         *vtscreen.Snapshot
 	err                error
 	width              int
@@ -241,6 +258,8 @@ func NewAppWithOptions(cli docker.API, initialDir string, opts AppOptions) AppMo
 	exitOnNotepadClose := false
 	if opts.StartInContainers {
 		initialState = viewContainers
+	} else if opts.StartInNetwork {
+		initialState = viewNetwork
 	} else if opts.StartInNotepad {
 		initialState = viewNotepad
 		exitOnNotepadClose = true
@@ -273,6 +292,7 @@ func NewAppWithOptions(cli docker.API, initialDir string, opts AppOptions) AppMo
 		composeEntries:     entries,
 		notepad:            np,
 		exitOnNotepadClose: exitOnNotepadClose,
+		netAnalyzer:        netmon.NewAnalyzer(),
 		bgSnapshot:         opts.Background,
 		width:              w,
 		height:             h,
@@ -322,6 +342,9 @@ func (m AppModel) Init() tea.Cmd {
 	}
 	if m.healthReport == nil {
 		cmds = append(cmds, m.runAuditCmd())
+	}
+	if m.state == viewNetwork && len(m.containers) > 0 && m.cursor < len(m.containers) {
+		cmds = append(cmds, m.fetchNetworkReportCmd(m.containers[m.cursor]))
 	}
 	return tea.Batch(cmds...)
 }
@@ -610,6 +633,42 @@ func (m AppModel) fetchSelectedMetricsCmd() tea.Cmd {
 	}
 }
 
+func (m AppModel) fetchNetworkReportCmd(target types.Container) tea.Cmd {
+	if m.cli == nil || m.netAnalyzer == nil || target.ID == "" {
+		return nil
+	}
+	cli := m.cli
+	analyzer := m.netAnalyzer
+	allCopy := append([]types.Container(nil), m.containers...)
+	resolveDNS := m.netResolveDNS
+	return func() tea.Msg {
+		rep, err := analyzer.AnalyzeContainer(context.Background(), cli, target, allCopy, resolveDNS)
+		return networkReportMsg{
+			containerID: target.ID,
+			report:      rep,
+			err:         err,
+		}
+	}
+}
+
+func (m *AppModel) openNetworkView() tea.Cmd {
+	m.openSubView(viewNetwork)
+	m.netScroll = 0
+	if len(m.containers) == 0 {
+		m.netReport = nil
+		m.netContainerID = ""
+		m.netLoading = false
+		return nil
+	}
+	if m.cursor < 0 || m.cursor >= len(m.containers) {
+		m.cursor = 0
+	}
+	target := m.containers[m.cursor]
+	m.netContainerID = target.ID
+	m.netLoading = true
+	return m.fetchNetworkReportCmd(target)
+}
+
 func (m *AppModel) openSubView(target viewState) {
 	if m.state == viewMenu || m.state == viewContainers {
 		m.prevState = m.state
@@ -658,6 +717,18 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.daemonPreview = msg.text
 		}
+		return m, nil
+
+	case networkReportMsg:
+		if msg.containerID != m.netContainerID {
+			return m, nil
+		}
+		m.netLoading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Error analizando red: %v", msg.err)
+			return m, nil
+		}
+		m.netReport = msg.report
 		return m, nil
 
 	case containersRefreshedMsg:
@@ -743,6 +814,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.fetchSelectedMetricsCmd())
 		} else if m.state == viewLogs && m.activeLogID != "" {
 			cmds = append(cmds, m.fetchLogsCmd(m.activeLogID))
+		} else if m.state == viewNetwork && m.tickCount%2 == 0 && !m.netLoading && len(m.containers) > 0 && m.cursor < len(m.containers) {
+			target := m.containers[m.cursor]
+			m.netContainerID = target.ID
+			m.netLoading = true
+			cmds = append(cmds, m.fetchNetworkReportCmd(target))
 		} else if (m.state == viewMenu || m.state == viewDaemon) && m.tickCount%3 == 0 && !m.daemonBusy {
 			cmds = append(cmds, m.refreshDaemonStatusCmd())
 		}
@@ -869,6 +945,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// --- DAEMON CONTROL CONSOLE ---
 		if m.state == viewDaemon {
 			return m.updateDaemon(key)
+		}
+
+		// --- NETWORK ANALYSIS VIEW ---
+		if m.state == viewNetwork {
+			return m.updateNetwork(msg, key)
 		}
 
 		// Error screen limited controls (allow offline Compose, menu, daemon, or retry)
@@ -1229,6 +1310,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.openSubView(viewNotepad)
 			return m, nil
 		}
+		if key == "w" {
+			return m, m.openNetworkView()
+		}
 
 		switch key {
 		case "up", "k":
@@ -1280,6 +1364,8 @@ func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		return m.activateMenuItem(5)
 	case msg.Type == tea.KeyF7 || key == "f7" || key == "6" || key == "d":
 		return m.activateMenuItem(6)
+	case msg.Type == tea.KeyF8 || key == "f8" || key == "7" || key == "w":
+		return m.activateMenuItem(7)
 	case key == "s":
 		if !m.daemonStatus.Active && m.daemonStatus.PortOccupied {
 			sug := m.daemonStatus.SuggestedAddr
@@ -1361,9 +1447,107 @@ func (m AppModel) activateMenuItem(idx int) (tea.Model, tea.Cmd) {
 	case 6: // F7 System Info
 		m.openSubView(viewSystemInfo)
 		return m, nil
-	case 7: // Esc / F10 Salir
+	case 7: // F8 Análisis de Red
+		return m, m.openNetworkView()
+	case 8: // Esc / F10 Salir
 		m.fullExitRequested = !m.supervisorMode
 		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m AppModel) updateNetwork(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
+	switch {
+	case key == "esc" || key == "q" || key == "w":
+		m.backFromSubView()
+		return m, nil
+	case key == "1":
+		m.netTab = 0
+		m.netScroll = 0
+		return m, nil
+	case key == "2":
+		m.netTab = 1
+		m.netScroll = 0
+		return m, nil
+	case key == "3":
+		m.netTab = 2
+		m.netScroll = 0
+		return m, nil
+	case key == "4":
+		m.netTab = 3
+		m.netScroll = 0
+		return m, nil
+	case msg.Type == tea.KeyTab || key == "tab":
+		m.netTab = (m.netTab + 1) % 4
+		m.netScroll = 0
+		return m, nil
+	case key == "f":
+		m.netFilter = (m.netFilter + 1) % len(netFilterLabels)
+		m.netScroll = 0
+		m.statusMsg = fmt.Sprintf("Filtro de sockets: %s", netFilterName(m.netFilter))
+		return m, nil
+	case key == "d":
+		m.netResolveDNS = !m.netResolveDNS
+		if m.netResolveDNS {
+			m.statusMsg = "Resolución inversa DNS (PTR): ACTIVADA"
+		} else {
+			m.statusMsg = "Resolución inversa DNS (PTR): DESACTIVADA"
+		}
+		if len(m.containers) > 0 && m.cursor < len(m.containers) {
+			target := m.containers[m.cursor]
+			m.netContainerID = target.ID
+			m.netLoading = true
+			return m, m.fetchNetworkReportCmd(target)
+		}
+		return m, nil
+	case key == "r" || msg.Type == tea.KeyF5 || key == "f5":
+		if len(m.containers) > 0 && m.cursor < len(m.containers) {
+			target := m.containers[m.cursor]
+			m.netContainerID = target.ID
+			m.netLoading = true
+			m.statusMsg = fmt.Sprintf("Actualizando análisis de red de '%s'...", getContainerName(target))
+			return m, m.fetchNetworkReportCmd(target)
+		}
+		return m, nil
+	case msg.Type == tea.KeyLeft || key == "left" || key == "[":
+		if len(m.containers) > 1 {
+			m.cursor--
+			if m.cursor < 0 {
+				m.cursor = len(m.containers) - 1
+			}
+			m.netScroll = 0
+			m.netReport = nil
+			target := m.containers[m.cursor]
+			m.netContainerID = target.ID
+			m.netLoading = true
+			return m, m.fetchNetworkReportCmd(target)
+		}
+		return m, nil
+	case msg.Type == tea.KeyRight || key == "right" || key == "]":
+		if len(m.containers) > 1 {
+			m.cursor = (m.cursor + 1) % len(m.containers)
+			m.netScroll = 0
+			m.netReport = nil
+			target := m.containers[m.cursor]
+			m.netContainerID = target.ID
+			m.netLoading = true
+			return m, m.fetchNetworkReportCmd(target)
+		}
+		return m, nil
+	case msg.Type == tea.KeyUp || key == "up" || key == "k":
+		if m.netScroll > 0 {
+			m.netScroll--
+		}
+		return m, nil
+	case msg.Type == tea.KeyDown || key == "down" || key == "j":
+		m.netScroll++
+		return m, nil
+	case msg.Type == tea.KeyPgUp || key == "pgup":
+		m.netScroll = max(0, m.netScroll-10)
+		return m, nil
+	case msg.Type == tea.KeyPgDown || key == "pgdown":
+		m.netScroll += 10
+		return m, nil
 	}
 	return m, nil
 }
@@ -1505,6 +1689,20 @@ func (m AppModel) View() string {
 			return m.notepad.View(m.width, m.height)
 		}
 		return ""
+	case viewNetwork:
+		return renderNetworkView(
+			m.netReport,
+			m.netLoading,
+			m.cursor,
+			len(m.containers),
+			m.netTab,
+			m.netFilter,
+			m.netResolveDNS,
+			m.netScroll,
+			m.statusMsg,
+			m.width,
+			m.height,
+		)
 	case viewDaemon:
 		if m.showPortModal {
 			w := max(50, m.width)

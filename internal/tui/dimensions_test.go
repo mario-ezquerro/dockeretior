@@ -12,6 +12,7 @@ import (
 	"github.com/mario-ezquerro/dockeretior/internal/daemon"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
 	"github.com/mario-ezquerro/dockeretior/internal/history"
+	"github.com/mario-ezquerro/dockeretior/internal/netmon"
 	"github.com/mario-ezquerro/dockeretior/internal/vtscreen"
 	"github.com/mattn/go-runewidth"
 )
@@ -146,6 +147,60 @@ func TestDimensionsFit(t *testing.T) {
 	dsConflict.PortOccupied = true
 	dsConflict.SuggestedAddr = ":8081"
 
+	netRep := &netmon.Report{
+		ContainerID:    containers[0].ID,
+		Name:           "web-frontend",
+		Image:          "nginx:1.27-alpine",
+		State:          "running",
+		IsRunning:      true,
+		PID:            4242,
+		NetworkMode:    "web",
+		Source:         netmon.SourceHostProc,
+		SourceNote:     "Lectura directa /proc/4242/net",
+		RxBytes:        2 << 20,
+		TxBytes:        1 << 20,
+		RxRateBps:      4096,
+		TxRateBps:      2048,
+		TotalRxDropped: 2,
+		RxSparkline:    []float64{100, 400, 1200, 4096},
+		TxSparkline:    []float64{50, 200, 800, 2048},
+		StateCounts:    map[string]int{"LISTEN": 1, "ESTABLISHED": 2, "CLOSE_WAIT": 5, "TIME_WAIT": 3, "UNCONN": 1},
+		ListenCount:    1,
+		InboundCount:   1,
+		OutboundCount:  1,
+		ExternalCount:  1,
+		Interfaces: []netmon.InterfaceInfo{
+			{Name: "eth0", RxBytes: 2 << 20, TxBytes: 1 << 20, RxRateBps: 4096, TxRateBps: 2048, RxPackets: 120, TxPackets: 90, RxDropped: 2, IPv4: "172.18.0.5", Network: "web"},
+		},
+		Networks: []netmon.NetworkAttachment{
+			{Name: "web", Driver: "bridge", IPv4: "172.18.0.5", Gateway: "172.18.0.1", Subnet: "172.18.0.0/16", MAC: "02:42:ac:12:00:05", Aliases: []string{"web"}, Peers: []string{"api (172.18.0.6)"}},
+		},
+		Ports: []netmon.PortBinding{
+			{Proto: "tcp", ContainerPort: 80, HostIP: "0.0.0.0", HostPort: 80, Published: true, PublicExposure: true, ListenStatus: "ok"},
+			{Proto: "tcp", ContainerPort: 8080, HostIP: "0.0.0.0", HostPort: 8080, Published: true, PublicExposure: true, ListenStatus: "loopback_only"},
+		},
+		DNS: netmon.DNSConfig{Hostname: "web-host", Nameservers: []string{"127.0.0.11"}, Search: []string{"local"}},
+		Sockets: []netmon.SocketEntry{
+			{Proto: "tcp", Direction: "LISTEN", LocalIP: "0.0.0.0", LocalPort: 80, RemoteIP: "0.0.0.0", State: "LISTEN", ServiceName: "HTTP", Process: "42/nginx"},
+			{Proto: "tcp", Direction: "OUTBOUND", LocalIP: "172.18.0.5", LocalPort: 50000, RemoteIP: "8.8.8.8", RemotePort: 443, State: "ESTABLISHED", PeerLabel: "dns.google", ServiceName: "HTTPS", IsExternal: true},
+		},
+		Peers: []netmon.PeerSummary{
+			{RemoteIP: "8.8.8.8", RemotePort: 443, PeerLabel: "dns.google", ServiceName: "HTTPS", Direction: "OUTBOUND", IsExternal: true, Established: 1, CloseWait: 5, Total: 6},
+		},
+		Routes: []netmon.RouteEntry{
+			{Iface: "eth0", CIDR: "default", Gateway: "172.18.0.1", Flags: "UG", IsDefault: true},
+		},
+		ARP: []netmon.ARPEntry{
+			{IP: "172.18.0.1", MAC: "02:42:ac:12:00:01", State: "REACHABLE", Device: "eth0", PeerLabel: "gw:web"},
+		},
+		SNMP:    netmon.SNMPStats{TCPActiveOpens: 10, TCPPassiveOpens: 20, TCPCurrEstab: 2, TCPRetransSegs: 4, DeltaRetrans: 1, UDPInDatagrams: 5, IPInReceives: 100},
+		HasSNMP: true,
+		Findings: []netmon.NetFinding{
+			{Severity: netmon.SeverityCritical, Title: "Puerto publicado 8080/tcp solo escucha en loopback", Detail: "Detalle largo de prueba", Recommendation: "Escucha en 0.0.0.0"},
+			{Severity: netmon.SeverityWarning, Title: "Paquetes descartados", Detail: "RX drop=2", Recommendation: "Revisa MTU"},
+		},
+	}
+
 	for _, sz := range testSizes {
 		sc := vtscreen.New(sz.w, sz.h)
 		_, _ = sc.Write([]byte("\x1b[32muser@srv:~$\x1b[0m docker ps\r\n"))
@@ -190,5 +245,10 @@ func TestDimensionsFit(t *testing.T) {
 		assertFitsBounds(t, "NotepadSearchModal", np.View(sz.w, sz.h), sz.w, sz.h)
 		np.modal = npModalConfirmDiscard
 		assertFitsBounds(t, "NotepadConfirmModal", np.View(sz.w, sz.h), sz.w, sz.h)
+
+		assertFitsBounds(t, "NetworkEmpty", renderNetworkView(nil, false, 0, 0, 0, 0, false, 0, "", sz.w, sz.h), sz.w, sz.h)
+		for tab := 0; tab < 4; tab++ {
+			assertFitsBounds(t, "NetworkTab", renderNetworkView(netRep, false, 0, 3, tab, 0, true, 0, "OK", sz.w, sz.h), sz.w, sz.h)
+		}
 	}
 }

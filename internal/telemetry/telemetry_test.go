@@ -16,6 +16,7 @@ import (
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/system"
 	"github.com/mario-ezquerro/dockeretior/internal/docker"
+	"github.com/mario-ezquerro/dockeretior/internal/netmon"
 )
 
 func TestProcParsers(t *testing.T) {
@@ -132,6 +133,12 @@ func (m *mockTelemetryDocker) InspectContainer(context.Context, string) (types.C
 		},
 	}, nil
 }
+func (m *mockTelemetryDocker) ListNetworks(context.Context) ([]types.NetworkResource, error) {
+	return nil, nil
+}
+func (m *mockTelemetryDocker) ExecCommand(context.Context, string, []string) (string, error) {
+	return "", nil
+}
 func (m *mockTelemetryDocker) GetContainerLogs(context.Context, string, string) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("")), nil
 }
@@ -158,7 +165,7 @@ func (m *mockTelemetryDocker) FetchContainerMetrics(_ context.Context, c types.C
 		BlkWrite:        2048,
 		PIDs:            9,
 		NetworkInterfaces: map[string]docker.NetworkInterfaceMetrics{
-			"eth0": {RxBytes: 4000, TxBytes: 8000, RxPackets: 40, TxPackets: 80},
+			"eth0": {RxBytes: 4000, TxBytes: 8000, RxPackets: 40, TxPackets: 80, RxErrors: 1, TxErrors: 2, RxDropped: 3, TxDropped: 4},
 		},
 	}, nil
 }
@@ -204,6 +211,17 @@ func TestHTTPServerMetricsAndEndpoints(t *testing.T) {
 	defer func() { _ = exp.Shutdown(context.Background()) }()
 
 	exp.RefreshNow(ctx, true)
+	exp.mu.Lock()
+	if len(exp.containers) > 0 {
+		exp.containers[0].NetSummary = netmon.QuickNetSummary{
+			OK:             true,
+			StateCounts:    map[string]int{"LISTEN": 1, "ESTABLISHED": 2},
+			ExternalCount:  1,
+			TCPRetransSegs: 7,
+		}
+	}
+	exp.mu.Unlock()
+
 	srv := NewServer(exp)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -252,6 +270,13 @@ func TestHTTPServerMetricsAndEndpoints(t *testing.T) {
 		"container_cpu_usage_percent",
 		"container_memory_working_set_bytes",
 		"container_network_receive_bytes_total",
+		"container_network_receive_errors_total",
+		"container_network_transmit_errors_total",
+		"container_network_receive_packets_dropped_total",
+		"container_network_transmit_packets_dropped_total",
+		"container_network_sockets",
+		"container_network_external_connections",
+		"container_network_tcp_retransmits_total",
 		"container_fs_reads_bytes_total",
 		"container_restarts_total",
 		"container_oom_killed",
