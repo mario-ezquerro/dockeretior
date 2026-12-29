@@ -252,3 +252,22 @@ func TestDimensionsFit(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatCompactCount(t *testing.T) {
+	cases := []struct {
+		in   uint64
+		want string
+	}{
+		{0, "0"},
+		{999, "999"},
+		{12450, "12.4k"},
+		{618420, "618.4k"},
+		{2_500_000, "2.5M"},
+		{3_200_000_000, "3.2G"},
+	}
+	for _, tc := range cases {
+		if got := formatCompactCount(tc.in); got != tc.want {
+			t.Errorf("formatCompactCount(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

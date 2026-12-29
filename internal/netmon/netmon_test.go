@@ -202,6 +202,18 @@ func TestIsExternalIP(t *testing.T) {
 	}
 }
 
+func TestWellKnownService(t *testing.T) {
+	if got := WellKnownService(3000); got != "" {
+		t.Errorf("expected empty label for generic port 3000, got %q", got)
+	}
+	if got := WellKnownService(5000); got != "" {
+		t.Errorf("expected empty label for generic port 5000, got %q", got)
+	}
+	if got := WellKnownService(5432); got != "PostgreSQL" {
+		t.Errorf("expected PostgreSQL for port 5432, got %q", got)
+	}
+}
+
 func TestAnalyzeContainerDiagnosticsAndPeerResolution(t *testing.T) {
 	apiContainer := types.Container{
 		ID:    "api1111111112222",

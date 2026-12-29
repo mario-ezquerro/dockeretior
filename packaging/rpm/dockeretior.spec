@@ -1,5 +1,5 @@
 Name:           dockeretior
-Version:        1.6.0
+Version:        1.6.1
 Release:        1%{?dist}
 Summary:        Docker & Compose TUI with Network Analysis, Notepad, AutoDoctor and OpenTelemetry/Prometheus Exporter
 License:        MIT
@@ -57,6 +57,10 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %config(noreplace) %{_sysconfdir}/profile.d/zz-dockeretior.sh
 
 %changelog
+* Tue Dec 29 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.6.1-1
+- Pulido visual en Análisis de Red: columnas SERV/PROC responsivas y formato compacto PKTS (RX/TX) sin recortes
+- Eliminadas etiquetas fijas genéricas para puertos 3000 y 5000 en la tabla de servicios conocidos
+
 * Mon Dec 28 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.6.0-1
 - Nuevo módulo de análisis de red por contenedor (TUI F8/w con 4 pestañas y CLI --net [contenedor])
 - Inspección directa de /proc/<pid>/net (con fallback exec), resolución de peers Docker/DNS, tasas RX/TX y detección de anomalías

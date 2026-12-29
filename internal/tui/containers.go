@@ -205,7 +205,7 @@ func fitModalFrameBg(headerLine, modal, bottomBar string, width, height int, bg 
 // placing bottomBar on the last row. Falls back to fitModalFrameBg when bg is nil.
 func fitModalFrameOverlay(modal, bottomBar string, bg *vtscreen.Snapshot, width, height int) string {
 	if bg == nil {
-		hdr := ncFillSpan(" DOCKERETIOR v1.6.0 ", width, ncTopBarStyle)
+		hdr := ncFillSpan(" DOCKERETIOR v1.6.1 ", width, ncTopBarStyle)
 		return fitModalFrameBg(hdr, modal, bottomBar, width, height, NCBlack)
 	}
 	canvasH := height - 1

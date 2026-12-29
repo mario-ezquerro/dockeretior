@@ -329,15 +329,21 @@ func buildNetSocketsRows(rep *netmon.Report, filter int, contentW int) []string 
 	colProto := 4
 	colDir := 8
 	colState := 11
-	colLocal := 18
-	colExtra := 14
-	if contentW < 92 {
-		colLocal = 15
-		colExtra = 10
+	colLocal := 15
+	colExtra := 12
+	switch {
+	case contentW >= 102:
+		colLocal = 18
+		colExtra = 22
+	case contentW >= 92:
+		colLocal = 17
+		colExtra = 18
 	}
 	colRemote := contentW - colProto - colDir - colLocal - colState - colExtra - 5
 	if colRemote < 16 {
-		colRemote = 16
+		deficit := 16 - colRemote
+		colExtra = max(8, colExtra-deficit)
+		colRemote = max(16, contentW-colProto-colDir-colLocal-colState-colExtra-5)
 	}
 
 	hdr := fmt.Sprintf("%-*s %-*s %-*s %-*s %-*s %-*s",
@@ -391,6 +397,19 @@ func buildNetSocketsRows(rep *netmon.Report, filter int, contentW int) []string 
 	return rows
 }
 
+func formatCompactCount(n uint64) string {
+	switch {
+	case n < 1000:
+		return fmt.Sprintf("%d", n)
+	case n < 1_000_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1000.0)
+	case n < 1_000_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000.0)
+	default:
+		return fmt.Sprintf("%.1fG", float64(n)/1_000_000_000.0)
+	}
+}
+
 func buildNetTrafficPeersRows(rep *netmon.Report, contentW int) []string {
 	if rep == nil {
 		return []string{ncDimStyle.Render("Sin datos de tráfico disponibles.")}
@@ -402,11 +421,11 @@ func buildNetTrafficPeersRows(rep *netmon.Report, contentW int) []string {
 	if len(rep.Interfaces) == 0 {
 		rows = append(rows, ncDimStyle.Render("  (sin interfaces reportadas)"))
 	} else {
-		rows = append(rows, ncFillSpan(fmt.Sprintf("%-8s %-10s %-10s %-10s %-10s %-9s %s",
-			"IFACE", "RX/s", "TX/s", "RX TOTAL", "TX TOTAL", "PKTS", "ERR/DROP"), contentW, ncPlainStyle))
+		rows = append(rows, ncFillSpan(fmt.Sprintf("%-8s %-10s %-10s %-10s %-10s %-13s %s",
+			"IFACE", "RX/s", "TX/s", "RX TOTAL", "TX TOTAL", "PKTS (RX/TX)", "ERR/DROP"), contentW, ncPlainStyle))
 		for _, inf := range rep.Interfaces {
 			ed := fmt.Sprintf("%d/%d", inf.RxErrors+inf.TxErrors, inf.RxDropped+inf.TxDropped)
-			pkts := fmt.Sprintf("%d/%d", inf.RxPackets, inf.TxPackets)
+			pkts := fmt.Sprintf("%s/%s", formatCompactCount(inf.RxPackets), formatCompactCount(inf.TxPackets))
 			st := ncWhiteStyle
 			if inf.RxErrors+inf.TxErrors+inf.RxDropped+inf.TxDropped > 0 {
 				st = ncYellowStyle
@@ -414,10 +433,10 @@ func buildNetTrafficPeersRows(rep *netmon.Report, contentW int) []string {
 			line := ncWhiteStyle.Render(fmt.Sprintf("%-8s ", truncateString(inf.Name, 8))) +
 				ncGreenStyle.Render(fmt.Sprintf("%-10s ", truncateString(docker.FormatRate(inf.RxRateBps), 10))) +
 				ncPlainStyle.Render(fmt.Sprintf("%-10s ", truncateString(docker.FormatRate(inf.TxRateBps), 10))) +
-				ncWhiteStyle.Render(fmt.Sprintf("%-10s %-10s %-9s ",
+				ncWhiteStyle.Render(fmt.Sprintf("%-10s %-10s %-13s ",
 					truncateString(docker.FormatBytes(inf.RxBytes), 10),
 					truncateString(docker.FormatBytes(inf.TxBytes), 10),
-					truncateString(pkts, 9))) +
+					truncateString(pkts, 13))) +
 				st.Render(ed)
 			rows = append(rows, line)
 		}
