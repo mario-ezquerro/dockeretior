@@ -15,7 +15,7 @@
 
 **Supervisor residente SSH con menú flotante superpuesto sobre tu shell, editor Notepad integrado, AutoDoctor, Docker Compose visual y daemon OpenTelemetry/Prometheus.**
 
-[Características](#-características) • [Instalación](#-instalación) • [Uso y Atajos](#-uso-y-atajos) • [Notepad](#-editor-notepad-integrado) • [Integración SSH](#-integración-automática-por-ssh) • [Licencia](#-licencia)
+[Características](#-características) • [Capturas](#-capturas) • [Instalación](#-instalación) • [Uso y Atajos](#-uso-y-atajos) • [Notepad](#-editor-notepad-integrado) • [Integración SSH](#-integración-automática-por-ssh) • [Licencia](#-licencia)
 
 </div>
 
@@ -62,6 +62,30 @@ Cuando ocultas el menú con **`Ctrl + \` / `F12`** (o con `Esc`/`F10` en el men�
   - Árbol topológico ASCII, matriz de dependencias `depends_on`, `up -d` / `down` y edición directa en **Notepad** con `F4`/`e`.
 - 🩺 **AutoDoctor + Histórico + Alertas:**
   - Health Score `0-100`, detección de OOMKilled (Exit 137), puertos de BD expuestos, errores/drops de red, contenedores `--privileged`, limpieza segura (`c`), tendencias locales (`~/.dockeretior/metrics_history.json`) y alertas Slack/Discord/Telegram.
+
+---
+
+## 📸 Capturas
+
+Capturas reales renderizadas desde `dockeretior v1.6.1` (paleta clásica DOS de 16 colores y modo residente sobre SSH):
+
+### Menú flotante superpuesto sobre sesión SSH (`Ctrl+\` / `F12`)
+![Menú flotante de Dockeretior sobre sesión SSH](assets/screenshots/net_01_menu_overlay.png)
+
+### Análisis de Red (`F8` / `w`) — Pestaña `[1]` Conexiones y Sockets
+![Análisis de red - Pestaña 1 Conexiones y Sockets](assets/screenshots/net_02_tab1_conexiones.png)
+
+### Análisis de Red — Pestaña `[2]` Interfaces, Tráfico en vivo, Peers y SNMP
+![Análisis de red - Pestaña 2 Interfaces, Tráfico, Peers y SNMP](assets/screenshots/net_03_tab2_trafico_peers.png)
+
+### Análisis de Red — Pestaña `[3]` Redes Docker, Verificación de Puertos y DNS
+![Análisis de red - Pestaña 3 Redes Docker, Puertos y DNS](assets/screenshots/net_04_tab3_redes_dns.png)
+
+### Análisis de Red — Pestaña `[4]` Diagnóstico Automático
+![Análisis de red - Pestaña 4 Diagnóstico Automático](assets/screenshots/net_05_tab4_diagnostico.png)
+
+### Modo CLI (`dockeretior --net` y `dockeretior --net <contenedor>`)
+![Salida CLI dockeretior --net](assets/screenshots/net_06_cli_net.png)
 
 ---
 
