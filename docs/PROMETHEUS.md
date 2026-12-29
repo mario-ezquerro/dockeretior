@@ -32,7 +32,7 @@ sudo dnf install dockeretior
 ### Desde un RPM descargado de GitHub Releases
 
 ```bash
-sudo dnf install ./dockeretior-1.7.0-1.x86_64.rpm
+sudo dnf install ./dockeretior-1.7.1-1.x86_64.rpm
 ```
 
 ### Compilar el RPM localmente
@@ -40,7 +40,7 @@ sudo dnf install ./dockeretior-1.7.0-1.x86_64.rpm
 ```bash
 go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
 make rpm
-sudo dnf install ./dist/dockeretior-1.7.0-1.x86_64.rpm
+sudo dnf install ./dist/dockeretior-1.7.1-1.x86_64.rpm
 ```
 
 ---

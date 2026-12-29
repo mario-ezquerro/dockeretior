@@ -2,7 +2,7 @@ BINARY_NAME=dockeretior
 BUILD_DIR=bin
 DIST_DIR=dist
 INSTALL_PATH=/usr/local/bin
-VERSION=1.7.0
+VERSION=1.7.1
 
 .PHONY: all build clean install run daemon tidy test test-race rpm
 

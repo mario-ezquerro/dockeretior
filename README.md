@@ -100,8 +100,8 @@ Capturas reales renderizadas desde `dockeretior v1.6.1` (paleta clásica DOS de 
 | <kbd>F12</kbd> | Alternativa directa (en macOS puede requerir `Fn+F12`) |
 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Espacio</kbd> | Alternativa clásica según terminal |
 | <kbd>Ctrl</kbd> + <kbd>]</kbd> o <kbd>Ctrl</kbd> + <kbd>Espacio</kbd> | Triggers alternativos |
-| <kbd>Esc</kbd> / <kbd>F10</kbd> | Ocultar menú/contenedores y volver a la shell (conserva estado en memoria) |
-| <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Cerrar completamente el supervisor residente |
+| <kbd>Esc</kbd> / <kbd>F10</kbd> | Ocultar menú/contenedores y **seguir residente** (conserva estado en memoria) |
+| <kbd>F9</kbd> / <kbd>x</kbd> / <kbd>Ctrl</kbd> + <kbd>Q</kbd> | **Salir y quitar de residente** (devuelve a shell limpia sin cerrar SSH) |
 
 ### Menú Principal
 
@@ -115,7 +115,8 @@ Capturas reales renderizadas desde `dockeretior v1.6.1` (paleta clásica DOS de 
 | <kbd>F6</kbd> | <kbd>5</kbd> / <kbd>c</kbd> | Docker Compose & Topología |
 | <kbd>F7</kbd> | <kbd>6</kbd> / <kbd>d</kbd> | Información Docker Daemon & Host |
 | <kbd>F8</kbd> | <kbd>7</kbd> / <kbd>w</kbd> | **Análisis de Red** (conexiones, tráfico, peers, puertos, DNS) |
-| <kbd>F10</kbd> | <kbd>Esc</kbd> / <kbd>q</kbd> | Ocultar / Volver a la shell |
+| <kbd>F9</kbd> | <kbd>x</kbd> / <kbd>Ctrl+Q</kbd> | **Salir y Quitar Residente** (vuelve a shell limpia sin cortar SSH) |
+| <kbd>F10</kbd> | <kbd>Esc</kbd> / <kbd>q</kbd> | **Ocultar (Seguir Residente)** (reanuda donde lo dejaste) |
 | <kbd>s</kbd> / <kbd>r</kbd> / <kbd>e</kbd> / <kbd>p</kbd> / <kbd>i</kbd> | | Control rápido daemon OTel (Start/Stop, Restart, Enable, Puerto, Install) |
 
 ### Panel de Contenedores (`F2`)
@@ -210,7 +211,7 @@ brew services start dockeretior
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.0/dockeretior-darwin-arm64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.1/dockeretior-darwin-arm64.tar.gz
 tar -xzf dockeretior-darwin-arm64.tar.gz
 sudo install -m 755 dockeretior-darwin-arm64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -218,7 +219,7 @@ sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 # sudo xattr -d com.apple.quarantine /usr/local/bin/dockeretior
 
 # Linux Intel (x86_64 / amd64 - estático sin GLIBC)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.0/dockeretior-linux-amd64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.1/dockeretior-linux-amd64.tar.gz
 tar -xzf dockeretior-linux-amd64.tar.gz
 sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor

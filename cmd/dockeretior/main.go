@@ -33,7 +33,7 @@ import (
 	"golang.org/x/term"
 )
 
-const appVersion = "1.7.0"
+const appVersion = "1.7.1"
 
 const (
 	sshBlockStart = "# >>> dockeretior ssh >>>"
@@ -238,20 +238,42 @@ func (r *chanReader) Read(p []byte) (int, error) {
 }
 
 type Supervisor struct {
-	ptmx       *os.File
-	inMenu     bool
-	mu         sync.Mutex
-	tuiProgram *tea.Program
-	tuiInput   *chanReader
-	tuiDone    chan struct{}
-	savedModel *tui.AppModel
-	screen     *vtscreen.Screen
-	dockerAPI  docker.API
-	daemonCtl  daemon.Controller
-	cmd        *exec.Cmd
-	done       chan struct{}
-	stopOnce   sync.Once
-	exitMsg    string
+	ptmx         *os.File
+	inMenu       bool
+	mu           sync.Mutex
+	tuiProgram   *tea.Program
+	tuiInput     *chanReader
+	tuiDone      chan struct{}
+	savedModel   *tui.AppModel
+	screen       *vtscreen.Screen
+	dockerAPI    docker.API
+	daemonCtl    daemon.Controller
+	cmd          *exec.Cmd
+	done         chan struct{}
+	stopOnce     sync.Once
+	exitMsg      string
+	quitResident bool
+	lastChildCwd string
+}
+
+type supervisorResult struct {
+	exitMsg      string
+	exitCode     int
+	quitResident bool
+	lastCwd      string
+}
+
+// buildCleanShellEnv strips DOCKERETIOR_ACTIVE and DOCKERETIOR_DISABLE and sets DOCKERETIOR_DISABLE=1
+// so handing off to an interactive shell after quitting resident mode never re-launches dockeretior.
+func buildCleanShellEnv(environ []string) []string {
+	out := make([]string, 0, len(environ)+1)
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "DOCKERETIOR_ACTIVE=") || strings.HasPrefix(kv, "DOCKERETIOR_DISABLE=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "DOCKERETIOR_DISABLE=1")
 }
 
 func (s *Supervisor) requestShutdown(msg string) {
@@ -801,12 +823,29 @@ func main() {
 		return
 	}
 
-	exitMsg, exitCode := runSupervisor(dockerAPI, daemonCtl, *loginShellFlag)
-	if exitMsg != "" {
-		os.Stdout.WriteString(exitMsg)
+	res := runSupervisor(dockerAPI, daemonCtl, *loginShellFlag)
+	if res.exitMsg != "" {
+		os.Stdout.WriteString(res.exitMsg)
 	}
-	if exitCode != 0 {
-		os.Exit(exitCode)
+	if res.quitResident && *loginShellFlag {
+		shell := os.Getenv("SHELL")
+		if shell == "" {
+			shell = "/bin/bash"
+		}
+		shellBin, lookErr := exec.LookPath(shell)
+		if lookErr != nil {
+			shellBin = shell
+		}
+		if res.lastCwd != "" {
+			_ = os.Chdir(res.lastCwd)
+		}
+		if execErr := syscall.Exec(shellBin, []string{shellBin}, buildCleanShellEnv(os.Environ())); execErr != nil {
+			fmt.Fprintf(os.Stderr, "❌ No se pudo abrir la shell limpia (%s): %v\n", shellBin, execErr)
+			os.Exit(1)
+		}
+	}
+	if res.exitCode != 0 {
+		os.Exit(res.exitCode)
 	}
 }
 
@@ -1102,7 +1141,7 @@ Bloque listo para prometheus.yml:
 	return err
 }
 
-func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell bool) (string, int) {
+func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell bool) supervisorResult {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
@@ -1118,14 +1157,14 @@ func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error al iniciar pseudo-terminal (PTY): %v\n", err)
-		return "", 1
+		return supervisorResult{exitCode: 1}
 	}
 	defer ptmx.Close()
 
 	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error configurando modo raw en terminal: %v\n", err)
-		return "", 1
+		return supervisorResult{exitCode: 1}
 	}
 	defer func() { _ = term.Restore(int(os.Stdin.Fd()), oldState) }()
 
@@ -1175,7 +1214,7 @@ func runSupervisor(dockerAPI docker.API, daemonCtl daemon.Controller, loginShell
 	welcomeBanner := fmt.Sprintf(
 		"\r\n\x1b[1;33;44m ╔══ DOCKERETIOR v%s RESIDENTE ══╗ \x1b[0m\r\n"+
 			"\x1b[1;30;46m Hotkey: [Ctrl+\\] / [F12] / [Ctrl+Alt+Espacio] \x1b[0m "+
-			"\x1b[36mOcultar (residente): Esc/F10/Hotkey │ Cerrar todo: Ctrl+Q o 'exit'\x1b[0m\r\n",
+			"\x1b[36mOcultar (residente): Esc/F10/Hotkey │ Quitar residente: F9/Ctrl+Q\x1b[0m\r\n",
 		appVersion,
 	)
 	_, _ = sup.screen.Write([]byte(welcomeBanner))
@@ -1257,6 +1296,8 @@ loop:
 	tuiIn := sup.tuiInput
 	tuiDone := sup.tuiDone
 	exitMsg := sup.exitMsg
+	quitRes := sup.quitResident
+	lastCwd := sup.lastChildCwd
 	sup.inMenu = false
 	sup.tuiProgram = nil
 	sup.tuiInput = nil
@@ -1280,8 +1321,27 @@ loop:
 	}
 
 	_ = ptmx.Close()
-	_ = cmd.Wait()
-	return exitMsg, 0
+	if quitRes && cmd.Process != nil {
+		waitDone := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(waitDone)
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(500 * time.Millisecond):
+			_ = cmd.Process.Kill()
+			<-waitDone
+		}
+	} else {
+		_ = cmd.Wait()
+	}
+	return supervisorResult{
+		exitMsg:      exitMsg,
+		exitCode:     0,
+		quitResident: quitRes,
+		lastCwd:      lastCwd,
+	}
 }
 
 func (s *Supervisor) toggle() {
@@ -1355,11 +1415,22 @@ func (s *Supervisor) toggle() {
 			s.mu.Unlock()
 
 			if ok && appModel.ShouldExitSupervisor() {
+				pid := 0
+				if s.cmd != nil && s.cmd.Process != nil {
+					pid = s.cmd.Process.Pid
+				}
+				cwd := compose.GetProcessCwd(pid)
+				s.mu.Lock()
+				s.quitResident = true
+				s.lastChildCwd = cwd
+				s.mu.Unlock()
+
 				_ = s.ptmx.Close()
 				if s.cmd != nil && s.cmd.Process != nil {
-					_ = s.cmd.Process.Kill()
+					_ = s.cmd.Process.Signal(syscall.SIGHUP)
+					_ = s.cmd.Process.Signal(syscall.SIGTERM)
 				}
-				s.requestShutdown("\r\n\x1b[32m✔ Dockeretior finalizado con éxito.\x1b[0m\r\n")
+				s.requestShutdown("\r\n\x1b[32m✔ Dockeretior quitado de residente (shell limpia sin supervisor).\x1b[0m\r\n\x1b[36m  Para volver a activarlo manualmente ejecuta: dockeretior\x1b[0m\r\n")
 			}
 		}(p, reader, done)
 		return

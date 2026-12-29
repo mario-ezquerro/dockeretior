@@ -372,6 +372,70 @@ func TestSupervisorExitSemantics(t *testing.T) {
 	}
 }
 
+func TestMainMenuResidentVsQuitResident(t *testing.T) {
+	stub := &stubDockerAPI{}
+	newMenu := func(sup bool) AppModel {
+		m := NewAppWithMode(stub, ".", sup)
+		m.width, m.height = 100, 30
+		return m
+	}
+
+	// Supervisor mode has 10 items: index 8 = F9 Quit Resident, index 9 = F10 Hide Resident
+	if got := len(mainMenuItemsForMode(true)); got != 10 {
+		t.Fatalf("expected 10 menu items in supervisor mode, got %d", got)
+	}
+	if got := len(mainMenuItemsForMode(false)); got != 9 {
+		t.Fatalf("expected 9 menu items in direct mode, got %d", got)
+	}
+
+	// F9, 'x', and Enter on item 8 must quit resident
+	for _, tc := range []struct {
+		name string
+		msg  tea.KeyMsg
+		cur  int
+	}{
+		{"F9", tea.KeyMsg{Type: tea.KeyF9}, 0},
+		{"x", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}}, 0},
+		{"Enter item 8", tea.KeyMsg{Type: tea.KeyEnter}, 8},
+	} {
+		m := newMenu(true)
+		m.menuCursor = tc.cur
+		u, cmd := m.Update(tc.msg)
+		got := u.(AppModel)
+		if cmd == nil || !got.ShouldExitSupervisor() {
+			t.Errorf("%s: expected ShouldExitSupervisor=true and tea.Quit", tc.name)
+		}
+	}
+
+	// Esc, F10, 'q', and Enter on item 9 must hide while keeping resident
+	for _, tc := range []struct {
+		name string
+		msg  tea.KeyMsg
+		cur  int
+	}{
+		{"Esc", tea.KeyMsg{Type: tea.KeyEsc}, 0},
+		{"F10", tea.KeyMsg{Type: tea.KeyF10}, 0},
+		{"q", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}}, 0},
+		{"Enter item 9", tea.KeyMsg{Type: tea.KeyEnter}, 9},
+	} {
+		m := newMenu(true)
+		m.menuCursor = tc.cur
+		u, cmd := m.Update(tc.msg)
+		got := u.(AppModel)
+		if cmd == nil || got.ShouldExitSupervisor() {
+			t.Errorf("%s: expected ShouldExitSupervisor=false (keep resident) and tea.Quit", tc.name)
+		}
+	}
+
+	// Direct mode item 8 exits cleanly
+	mDir := newMenu(false)
+	mDir.menuCursor = 8
+	u, cmd := mDir.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || !u.(AppModel).ShouldExitSupervisor() {
+		t.Errorf("direct mode Enter item 8 should exit cleanly")
+	}
+}
+
 func TestSystemInfoAndScrollViews(t *testing.T) {
 	stub := &stubDockerAPI{
 		containers: []types.Container{

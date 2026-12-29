@@ -184,3 +184,41 @@ func TestPromptPortFallback(t *testing.T) {
 		t.Errorf("'n' should cancel, got (%q, %t)", got, ok)
 	}
 }
+
+func TestBuildCleanShellEnv(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin:/bin",
+		"DOCKERETIOR_ACTIVE=1",
+		"DOCKERETIOR_DISABLE=0",
+		"HOME=/home/rocky",
+		"DOCKERETIOR_ACTIVE=yes",
+	}
+	got := buildCleanShellEnv(in)
+
+	var activeCount, disableCount int
+	var hasPath, hasHome, hasDisableOne bool
+	for _, kv := range got {
+		switch {
+		case strings.HasPrefix(kv, "DOCKERETIOR_ACTIVE="):
+			activeCount++
+		case strings.HasPrefix(kv, "DOCKERETIOR_DISABLE="):
+			disableCount++
+			if kv == "DOCKERETIOR_DISABLE=1" {
+				hasDisableOne = true
+			}
+		case kv == "PATH=/usr/bin:/bin":
+			hasPath = true
+		case kv == "HOME=/home/rocky":
+			hasHome = true
+		}
+	}
+	if activeCount != 0 {
+		t.Errorf("expected DOCKERETIOR_ACTIVE stripped, got %d entries in %v", activeCount, got)
+	}
+	if disableCount != 1 || !hasDisableOne {
+		t.Errorf("expected single DOCKERETIOR_DISABLE=1, got %v", got)
+	}
+	if !hasPath || !hasHome {
+		t.Errorf("expected PATH and HOME preserved, got %v", got)
+	}
+}

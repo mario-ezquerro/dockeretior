@@ -17,16 +17,26 @@ type mainMenuItem struct {
 	Label string
 }
 
-var mainMenuItems = []mainMenuItem{
-	{FKey: "F1", Key: "?", Label: "Ayuda & Atajos de Teclado"},
-	{FKey: "F2", Key: "1", Label: "Contenedores & Métricas"},
-	{FKey: "F3", Key: "n", Label: "Notepad - Editor de Ficheros"},
-	{FKey: "F4", Key: "o", Label: "Daemon OpenTelemetry (:8080)"},
-	{FKey: "F5", Key: "a", Label: "AutoDoctor - Diagnóstico"},
-	{FKey: "F6", Key: "c", Label: "Docker Compose & Topología"},
-	{FKey: "F7", Key: "d", Label: "Info Docker Daemon & Host"},
-	{FKey: "F8", Key: "w", Label: "Análisis de Red (Conexiones)"},
-	{FKey: "Esc", Key: "F10", Label: "Salir / Volver a la Shell"},
+func mainMenuItemsForMode(supervisorMode bool) []mainMenuItem {
+	items := []mainMenuItem{
+		{FKey: "F1", Key: "?", Label: "Ayuda & Atajos de Teclado"},
+		{FKey: "F2", Key: "1", Label: "Contenedores & Métricas"},
+		{FKey: "F3", Key: "n", Label: "Notepad - Editor de Ficheros"},
+		{FKey: "F4", Key: "o", Label: "Daemon OpenTelemetry (:8080)"},
+		{FKey: "F5", Key: "a", Label: "AutoDoctor - Diagnóstico"},
+		{FKey: "F6", Key: "c", Label: "Docker Compose & Topología"},
+		{FKey: "F7", Key: "d", Label: "Info Docker Daemon & Host"},
+		{FKey: "F8", Key: "w", Label: "Análisis de Red (Conexiones)"},
+	}
+	if supervisorMode {
+		items = append(items,
+			mainMenuItem{FKey: "F9", Key: "x", Label: "Salir y Quitar Residente"},
+			mainMenuItem{FKey: "F10", Key: "Esc", Label: "Ocultar (Seguir Residente)"},
+		)
+	} else {
+		items = append(items, mainMenuItem{FKey: "Esc", Key: "F10", Label: "Salir"})
+	}
+	return items
 }
 
 func renderMainMenuView(
@@ -49,6 +59,14 @@ func renderMainMenuView(
 		height = 24
 	}
 
+	items := mainMenuItemsForMode(supervisorMode)
+	if cursor >= len(items) {
+		cursor = len(items) - 1
+	}
+	if cursor < 0 {
+		cursor = 0
+	}
+
 	// Build centered floating blue popup box
 	addr := ds.ListenAddr
 	if addr == "" {
@@ -64,15 +82,13 @@ func renderMainMenuView(
 	labelStyle := lipgloss.NewStyle().Foreground(NCWhite).Background(NCBlue)
 	hintStyle := lipgloss.NewStyle().Foreground(NCGray).Background(NCBlue)
 
-	boxLines := make([]string, 0, len(mainMenuItems)+3)
-	for i, item := range mainMenuItems {
+	boxLines := make([]string, 0, len(items)+3)
+	for i, item := range items {
 		fCol := fmt.Sprintf("%-3s", item.FKey)
 		hCol := fmt.Sprintf("[%s]", item.Key)
 		itemLabel := item.Label
 		if i == 3 && addr != ":8080" {
 			itemLabel = fmt.Sprintf("Daemon OpenTelemetry (%s)", addr)
-		} else if i == len(mainMenuItems)-1 && supervisorMode {
-			itemLabel = "Ocultar / Volver a la Shell"
 		}
 		lblAvail := innerW - 3 - 2 - runewidth.StringWidth(hCol) - 2
 		if lblAvail < 12 {
@@ -172,20 +188,20 @@ func renderMainMenuView(
 		fKeyStyle.Render("[i]") + labelStyle.Render("Inst")
 	boxLines = append(boxLines, padOrTruncateBg(daemonLine2, innerW, NCBlue))
 
-	popupRaw := DrawDoubleBox("DOCKERETIOR v1.7.0", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
+	popupRaw := DrawDoubleBox("DOCKERETIOR v1.7.1", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
 	popupLines := strings.Split(popupRaw, "\n")
 
 	// Status/hint line + classic bottom function-key strip
 	hintText := " ↑↓-Mover  Enter/F1-F8-Elegir  s/r/e/p/i-Daemon  Esc-Salir  Ctrl+Q-Cerrar"
 	if supervisorMode {
-		hintText = " ↑↓-Mover  Enter/F1-F8-Elegir  s/r/e/p/i-Daemon  Esc/Ctrl+\\-Ocultar  Ctrl+Q-Salir"
+		hintText = " ↑↓-Mover  Enter/F1-F8  F9/x/Ctrl+Q-Quitar  Esc/F10-Ocultar (residente)"
 	}
 	if statusMsg != "" {
 		hintText = " ⚡ " + statusMsg
 	}
 	statusLine := ncFillSpan(hintText, width, ncStatusBarStyle)
 
-	fnBar := RenderNCFunctionBar([]BottomBarItem{
+	fnItems := []BottomBarItem{
 		{Key: "F1", Label: "Ayuda"},
 		{Key: "F2", Label: "Conten"},
 		{Key: "F3", Label: "Notepad"},
@@ -194,8 +210,16 @@ func renderMainMenuView(
 		{Key: "F6", Label: "Compose"},
 		{Key: "F7", Label: "Info"},
 		{Key: "F8", Label: "Red"},
-		{Key: "F10", Label: "Salir"},
-	}, width)
+	}
+	if supervisorMode {
+		fnItems = append(fnItems,
+			BottomBarItem{Key: "F9", Label: "Quitar"},
+			BottomBarItem{Key: "F10", Label: "Ocultar"},
+		)
+	} else {
+		fnItems = append(fnItems, BottomBarItem{Key: "F10", Label: "Salir"})
+	}
+	fnBar := RenderNCFunctionBar(fnItems, width)
 
 	// Mode A: Transparent overlay directly over the live shell snapshot (rows 0..height-3).
 	if bg != nil {
@@ -249,7 +273,7 @@ func renderMainMenuView(
 	if healthReport != nil {
 		healthPart = fmt.Sprintf(" │ Salud: %d/100", healthReport.HealthScore)
 	}
-	topText := fmt.Sprintf(" DOCKERETIOR v1.7.0 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
+	topText := fmt.Sprintf(" DOCKERETIOR v1.7.1 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
 	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
 	bodyHeight := height - 3 // header(1) + status(1) + fnBar(1)

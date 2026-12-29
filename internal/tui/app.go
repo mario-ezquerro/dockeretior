@@ -217,6 +217,13 @@ func (m AppModel) ResumeForOverlay(currentDir string, bg *vtscreen.Snapshot, wid
 			m.notepad.SetBaseDir(currentDir)
 		}
 	}
+	items := mainMenuItemsForMode(m.supervisorMode)
+	if m.menuCursor >= len(items) {
+		m.menuCursor = len(items) - 1
+	}
+	if m.menuCursor < 0 {
+		m.menuCursor = 0
+	}
 	return m
 }
 
@@ -1338,7 +1345,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
+	items := mainMenuItemsForMode(m.supervisorMode)
 	switch {
+	case m.supervisorMode && (msg.Type == tea.KeyF9 || key == "f9" || key == "x"):
+		m.fullExitRequested = true
+		return m, tea.Quit
 	case msg.Type == tea.KeyF10 || key == "q" || key == "esc" || key == "f10" || key == "0":
 		m.fullExitRequested = !m.supervisorMode
 		return m, tea.Quit
@@ -1348,7 +1359,7 @@ func (m AppModel) updateMenu(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case msg.Type == tea.KeyDown || key == "down" || key == "j":
-		if m.menuCursor < len(mainMenuItems)-1 {
+		if m.menuCursor < len(items)-1 {
 			m.menuCursor++
 		}
 		return m, nil
@@ -1453,8 +1464,11 @@ func (m AppModel) activateMenuItem(idx int) (tea.Model, tea.Cmd) {
 		return m, nil
 	case 7: // F8 Análisis de Red
 		return m, m.openNetworkView()
-	case 8: // Esc / F10 Salir
-		m.fullExitRequested = !m.supervisorMode
+	case 8: // Supervisor: F9 Salir y Quitar Residente; Directo: Esc/F10 Salir
+		m.fullExitRequested = true
+		return m, tea.Quit
+	case 9: // Supervisor: F10 Ocultar (Seguir Residente)
+		m.fullExitRequested = false
 		return m, tea.Quit
 	}
 	return m, nil
