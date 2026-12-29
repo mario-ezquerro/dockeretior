@@ -33,7 +33,7 @@ import (
 	"golang.org/x/term"
 )
 
-const appVersion = "1.6.1"
+const appVersion = "1.7.0"
 
 const (
 	sshBlockStart = "# >>> dockeretior ssh >>>"

@@ -2,7 +2,7 @@
 set -eu
 
 REPO="mario-ezquerro/dockeretior"
-FALLBACK_VERSION="v1.6.1"
+FALLBACK_VERSION="v1.7.0"
 
 # Guard: este instalador es EXCLUSIVO para macOS para evitar conflictos con dnf/RPM/systemd.
 OS="$(uname -s)"

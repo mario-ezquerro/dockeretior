@@ -172,7 +172,7 @@ func renderMainMenuView(
 		fKeyStyle.Render("[i]") + labelStyle.Render("Inst")
 	boxLines = append(boxLines, padOrTruncateBg(daemonLine2, innerW, NCBlue))
 
-	popupRaw := DrawDoubleBox("DOCKERETIOR v1.6.1", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
+	popupRaw := DrawDoubleBox("DOCKERETIOR v1.7.0", boxLines, boxW, 0, NCYellow, NCBrightCyan, NCBlue)
 	popupLines := strings.Split(popupRaw, "\n")
 
 	// Status/hint line + classic bottom function-key strip
@@ -249,7 +249,7 @@ func renderMainMenuView(
 	if healthReport != nil {
 		healthPart = fmt.Sprintf(" │ Salud: %d/100", healthReport.HealthScore)
 	}
-	topText := fmt.Sprintf(" DOCKERETIOR v1.6.1 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
+	topText := fmt.Sprintf(" DOCKERETIOR v1.7.0 │ %s │ OTel %s %s%s ", dockerPart, addr, otelShort, healthPart)
 	headerLine := ncFillSpan(topText, width, ncTopBarStyle)
 
 	bodyHeight := height - 3 // header(1) + status(1) + fnBar(1)

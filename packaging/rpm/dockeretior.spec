@@ -1,5 +1,5 @@
 Name:           dockeretior
-Version:        1.6.1
+Version:        1.7.0
 Release:        1%{?dist}
 Summary:        Docker & Compose TUI with Network Analysis, Notepad, AutoDoctor and OpenTelemetry/Prometheus Exporter
 License:        MIT
@@ -59,6 +59,12 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %config(noreplace) %{_sysconfdir}/profile.d/zz-dockeretior.sh
 
 %changelog
+* Tue Dec 29 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.7.0-1
+- Seguridad compatible con node_exporter en /etc/dockeretior.conf (0600): Basic Auth (bcrypt obligatorio) y TLS/mTLS opcional
+- Nuevos comandos CLI --web-config, --daemon-ctl set-auth, remove-auth y hash-password
+- Indicadores de seguridad en TUI, sondas HTTP/HTTPS locales y aviso en AutoDoctor si /metrics está expuesto sin Basic Auth
+- Directorio ansible/ con playbook idempotente multi-host, plantillas Jinja2 y documentación completa de /etc/dockeretior.conf
+
 * Tue Dec 29 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.6.1-1
 - Pulido visual en Análisis de Red: columnas SERV/PROC responsivas y formato compacto PKTS (RX/TX) sin recortes
 - Eliminadas etiquetas fijas genéricas para puertos 3000 y 5000 en la tabla de servicios conocidos
