@@ -57,7 +57,8 @@ Cuando ocultas el menú con **`Ctrl + \` / `F12`** (o con `Esc`/`F10` en el men�
 - 📡 **Daemon OpenTelemetry & Prometheus Headless (`:8080/metrics`, sin web UI):**
   - Unifica métricas de host (compatibles con [`node_exporter`](https://github.com/prometheus/node_exporter)), métricas de contenedores (compatibles con [`cAdvisor`](https://github.com/google/cadvisor), incluyendo errores, drops, sockets por estado, conexiones externas y retransmisiones TCP) y diagnósticos de AutoDoctor usando **OpenTelemetry**.
   - Expone `/metrics` y `/healthz` en `:8080` (sin HTML ni interfaz web), detecta si el puerto está ocupado y permite cambiarlo desde CLI (`--port-telemetri` / `--port-telemetry`), `--auto-port` o la TUI (`p`).
-  - Guía completa en [docs/PROMETHEUS.md](docs/PROMETHEUS.md).
+  - Seguridad compatible con `node_exporter` en `/etc/dockeretior.conf` (`0600`): **Basic Auth (`bcrypt`)** si hay usuarios definidos (si no, no pide clave) y **TLS/mTLS opcional**.
+  - Guía completa en [docs/PROMETHEUS.md](docs/PROMETHEUS.md) y ejemplo de despliegue masivo en [ansible/README.md](ansible/README.md).
 - 🐙 **Docker Compose Visual & Topología de Redes:**
   - Árbol topológico ASCII, matriz de dependencias `depends_on`, `up -d` / `down` y edición directa en **Notepad** con `F4`/`e`.
 - 🩺 **AutoDoctor + Histórico + Alertas:**
@@ -270,8 +271,11 @@ dockeretior --test-alert                               # Probar Webhook / Telegr
 dockeretior --debug-keys                               # Ver los bytes exactos enviados por tu teclado
 dockeretior --daemon-ctl status                        # Estado del daemon OpenTelemetry (:8080/metrics)
 dockeretior --daemon-ctl set-port 9090                 # Cambia puerto persistente y reinicia daemon
+sudo dockeretior --daemon-ctl set-auth prometheus      # Configura Basic Auth (bcrypt) en /etc/dockeretior.conf
+dockeretior --daemon-ctl hash-password                 # Genera hash bcrypt (útil para Ansible Vault)
+sudo dockeretior --daemon-ctl remove-auth prometheus   # Elimina un usuario de /etc/dockeretior.conf
 dockeretior --daemon --port-telemetri 9090             # Alias: --port-telemetry 9090 o --metrics-addr :9090
-dockeretior --daemon --port-telemetry 8080 --auto-port=false
+dockeretior --daemon --web-config /etc/dockeretior.conf --port-telemetry 8080 --auto-port=false
 ```
 
 > Si el puerto por defecto (`:8080`, cAdvisor) ya está ocupado por otro servicio, Dockeretior detecta el conflicto automáticamente (vía cabecera `X-Dockeretior-Version`), pregunta qué puerto libre usar en terminales interactivos o cambia de forma automática en modo `--daemon`/systemd (`--auto-port=true`). En la TUI puedes cambiar el puerto en cualquier momento pulsando **`p`**.

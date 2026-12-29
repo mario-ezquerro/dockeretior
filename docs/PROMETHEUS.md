@@ -289,3 +289,72 @@ dockeretior --daemon \
   --metrics-addr :8080 \
   --otlp-endpoint http://127.0.0.1:4318/v1/metrics
 ```
+
+---
+
+## 8. Seguridad: Basic Auth (estilo `node_exporter`) y TLS/mTLS en `/etc/dockeretior.conf`
+
+Las métricas y diagnósticos se configuran mediante **`/etc/dockeretior.conf`** (permisos **`0600`**, propietario `root:root`), usando exactamente el mismo esquema YAML que `web.config.yml` de `prometheus/node_exporter`.
+
+- **Si `basic_auth_users` contiene al menos un usuario:** `/metrics` y `/` exigen HTTP Basic Auth (verificado con hash `bcrypt`; nunca contraseñas en claro). `/healthz` sigue respondiendo `200 OK` para sondas locales con la cabecera `X-Dockeretior-Auth: basic`.
+- **Si está vacío, comentado o el fichero no existe:** `/metrics` no pide contraseña (y AutoDoctor emite una advertencia si escucha fuera de `127.0.0.1`).
+- **Si se define `tls_server_config`:** el servidor pasa a HTTPS/TLS (1.2/1.3) con recarga automática al actualizar certificados y soporte opcional de **mTLS** (`client_ca_file`).
+
+### Orden de búsqueda
+
+1. `--web-config <ruta>` (alias: `--auth-config`)
+2. `DOCKERETIOR_WEB_CONFIG` (alias: `DOCKERETIOR_CONF`)
+3. `/etc/dockeretior.conf`
+4. `~/.dockeretior/dockeretior.conf`
+
+### Activación rápida por consola
+
+```bash
+# Crea/actualiza /etc/dockeretior.conf (chmod 600) con hash bcrypt y reinicia si estaba activo
+sudo dockeretior --daemon-ctl set-auth prometheus
+
+# Generar únicamente un hash bcrypt (útil para copiar a Ansible Vault o editar a mano)
+dockeretior --daemon-ctl hash-password
+
+# Eliminar un usuario
+sudo dockeretior --daemon-ctl remove-auth prometheus
+```
+
+### Ejemplo de `/etc/dockeretior.conf`
+
+```yaml
+basic_auth_users:
+  prometheus: "$2a$10$REEMPLAZA_CON_HASH_BCRYPT"
+
+# Opcional: HTTPS / TLS y mTLS
+# tls_server_config:
+#   cert_file: /etc/dockeretior/tls.crt
+#   key_file: /etc/dockeretior/tls.key
+#   min_version: TLS12
+#   # client_ca_file: /etc/dockeretior/ca.crt
+#   # client_auth_type: RequireAndVerifyClientCert
+```
+
+### Configuración correspondiente en `prometheus.yml`
+
+```yaml
+scrape_configs:
+  - job_name: dockeretior
+    metrics_path: /metrics
+    basic_auth:
+      username: prometheus
+      password_file: /etc/prometheus/secrets/dockeretior.pass
+    # Descomenta si activaste tls_server_config:
+    # scheme: https
+    # tls_config:
+    #   ca_file: /etc/prometheus/certs/dockeretior-ca.crt
+    static_configs:
+      - targets:
+          - "10.0.0.11:8080"
+          - "10.0.0.12:8080"
+```
+
+### Despliegue masivo con Ansible
+
+Tienes un ejemplo completo y documentado (playbook idempotente, plantillas Jinja2, `dockeretior.conf.example`, `ansible-vault`, `firewalld` y ejemplo de `prometheus.yml`) en [`ansible/README.md`](../ansible/README.md).
+

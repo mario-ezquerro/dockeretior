@@ -1,0 +1,12 @@
+# Inventario de ejemplo para desplegar Dockeretior en varios servidores Linux
+# Copia este archivo a inventory.ini y ajusta IPs, usuario SSH y puerto.
+
+[docker_hosts]
+docker-node-01 ansible_host=10.0.0.11
+docker-node-02 ansible_host=10.0.0.12
+docker-node-03 ansible_host=10.0.0.13
+
+[docker_hosts:vars]
+ansible_user=rocky
+ansible_become=true
+ansible_python_interpreter=/usr/bin/python3

@@ -431,13 +431,16 @@ TELEMETRÍA OPENTELEMETRY / PROMETHEUS (sin web UI):
   --port-telemetry <puerto> Puerto o dirección HTTP (ej: 8080, 9090, 127.0.0.1:9090)
   --port-telemetri <puerto> Alias de --port-telemetry
   --metrics-addr <addr>     Dirección HTTP de escucha (por defecto: :8080 / cAdvisor)
+  --web-config <ruta>       Fichero YAML de seguridad estilo node_exporter
+                            (por defecto: /etc/dockeretior.conf o ~/.dockeretior/dockeretior.conf)
   --auto-port               Si el puerto está ocupado, cambia a otro libre (default: true;
                             en terminal interactivo pregunta primero)
   --otlp-endpoint <url>     Endpoint OTLP HTTP opcional para push de métricas
   --scrape-interval <dur>   Intervalo de muestreo de contenedores (default: 15s)
   --audit-interval <dur>    Intervalo de auditoría AutoDoctor (default: 60s)
   --daemon-ctl <acción>     Control del daemon:
-                            start|stop|restart|enable|disable|status|install|uninstall|logs|set-port
+                            start|stop|restart|enable|disable|status|install|uninstall|logs|
+                            set-port|set-auth|remove-auth|hash-password
 
 DIAGNÓSTICO Y UTILIDADES:
   --doctor                  Ejecuta AutoDoctor y muestra el informe de salud en consola
@@ -451,6 +454,7 @@ DIAGNÓSTICO Y UTILIDADES:
 VARIABLES DE ENTORNO:
   DOCKERETIOR_TELEMETRY_PORT  Puerto por defecto (ej: 9090)
   DOCKERETIOR_METRICS_ADDR    Dirección por defecto (ej: :8080)
+  DOCKERETIOR_WEB_CONFIG      Ruta a dockeretior.conf (alias: DOCKERETIOR_CONF)
   DOCKERETIOR_AUTO_PORT       true/false para fallback automático si el puerto está ocupado
   DOCKERETIOR_OTLP_ENDPOINT   URL push OTLP HTTP opcional
   DOCKERETIOR_DISABLE=1       Desactiva el auto-arranque residente en la sesión actual
@@ -464,6 +468,8 @@ EJEMPLOS:
   dockeretior --daemon --port-telemetri 9090      # Exportador OTel/Prometheus en :9090/metrics
   dockeretior --daemon --port-telemetry 8080 --auto-port=false
   dockeretior --daemon-ctl set-port 9090          # Cambia puerto persistente y reinicia daemon
+  sudo dockeretior --daemon-ctl set-auth prometheus   # Configura Basic Auth (bcrypt) en /etc/dockeretior.conf
+  dockeretior --daemon-ctl hash-password          # Genera hash bcrypt para /etc/dockeretior.conf o Ansible
 `, appVersion)
 }
 
@@ -485,10 +491,12 @@ func main() {
 	composeFlag := flag.Bool("compose", false, "Analiza y muestra el mapa topológico del archivo Compose local (o ruta indicada)")
 	testAlertFlag := flag.Bool("test-alert", false, "Envía una notificación de prueba a los webhooks/Telegram configurados")
 	daemonFlag := flag.Bool("daemon", false, "Ejecuta el servidor OpenTelemetry/Prometheus en primer plano (puerto cAdvisor :8080, sin web UI)")
-	daemonCtlFlag := flag.String("daemon-ctl", "", "Control del daemon: start|stop|restart|enable|disable|status|install|uninstall|logs|set-port")
+	daemonCtlFlag := flag.String("daemon-ctl", "", "Control del daemon: start|stop|restart|enable|disable|status|install|uninstall|logs|set-port|set-auth|remove-auth|hash-password")
 	portTelemetryFlag := flag.String("port-telemetry", "", "Puerto o dirección HTTP para telemetría (ej: 8080, 9090, 127.0.0.1:9090)")
 	portTelemetriFlag := flag.String("port-telemetri", "", "Alias de --port-telemetry")
 	metricsAddrFlag := flag.String("metrics-addr", "", "Dirección de escucha del endpoint OpenTelemetry/Prometheus (por defecto :8080)")
+	webConfigFlag := flag.String("web-config", envOrDefault("DOCKERETIOR_WEB_CONFIG", os.Getenv("DOCKERETIOR_CONF")), "Ruta al fichero YAML de seguridad (Basic Auth bcrypt y TLS) estilo node_exporter")
+	flag.StringVar(webConfigFlag, "auth-config", envOrDefault("DOCKERETIOR_WEB_CONFIG", os.Getenv("DOCKERETIOR_CONF")), "Alias de --web-config")
 	autoPortFlag := flag.Bool("auto-port", true, "Si el puerto está ocupado, cambia automáticamente a otro puerto libre")
 	otlpEndpointFlag := flag.String("otlp-endpoint", os.Getenv("DOCKERETIOR_OTLP_ENDPOINT"), "Endpoint OTLP HTTP opcional para enviar métricas push")
 	scrapeIntervalFlag := flag.String("scrape-interval", envOrDefault("DOCKERETIOR_SCRAPE_INTERVAL", "15s"), "Intervalo de muestreo de contenedores para OpenTelemetry")
@@ -552,11 +560,11 @@ func main() {
 	isTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 
 	if *daemonCtlFlag != "" {
-		portArg := ""
+		arg0 := ""
 		if flag.NArg() > 0 {
-			portArg = flag.Arg(0)
+			arg0 = flag.Arg(0)
 		}
-		if err := runDaemonCtl(*daemonCtlFlag, overrideAddr, listenAddr, portArg, explicitAddr, effectiveAutoPort, autoPortExplicit, isTTY); err != nil {
+		if err := runDaemonCtl(*daemonCtlFlag, overrideAddr, listenAddr, arg0, *webConfigFlag, explicitAddr, effectiveAutoPort, autoPortExplicit, isTTY); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
 			os.Exit(1)
 		}
@@ -654,6 +662,12 @@ func main() {
 			auditDur = 60 * time.Second
 		}
 
+		webCfg, err := telemetry.LoadWebConfig(*webConfigFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+
 		ln, actualAddr, fellBack, bindErr := bindTelemetryListener(listenAddr, effectiveAutoPort, autoPortExplicit, isTTY)
 		if bindErr != nil {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", bindErr)
@@ -676,6 +690,8 @@ func main() {
 			ScrapeInterval: scrapeDur,
 			AuditInterval:  auditDur,
 			Version:        appVersion,
+			WebConfigPath:  webCfg.SourcePath(),
+			WebConfig:      webCfg,
 		}
 		exp, err := telemetry.NewExporter(ctx, cfg, dockerAPI)
 		if err != nil {
@@ -683,9 +699,33 @@ func main() {
 			fmt.Fprintf(os.Stderr, "❌ Error iniciando exportador OpenTelemetry: %v\n", err)
 			os.Exit(1)
 		}
-		srv := telemetry.NewServer(exp)
-		fmt.Printf("dockeretior daemon v%s escuchando en %s (endpoints: /metrics, /healthz; scrape=%s, audit=%s)\n",
-			appVersion, actualAddr, cfg.ScrapeInterval, cfg.AuditInterval)
+		srv, err := telemetry.NewServerWithWebConfig(exp, webCfg)
+		if err != nil {
+			_ = ln.Close()
+			fmt.Fprintf(os.Stderr, "❌ Error configurando seguridad HTTP/TLS: %v\n", err)
+			os.Exit(1)
+		}
+		scheme := "http"
+		if srv.TLSEnabled() {
+			scheme = "https"
+		}
+		fmt.Printf("dockeretior daemon v%s escuchando en %s (%s, endpoints: /metrics, /healthz; scrape=%s, audit=%s)\n",
+			appVersion, actualAddr, strings.ToUpper(scheme), cfg.ScrapeInterval, cfg.AuditInterval)
+		if webCfg.HasBasicAuth() {
+			fmt.Printf("Seguridad: Basic Auth (bcrypt) ACTIVO (%d usuario(s)) desde %s\n", webCfg.UserCount(), webCfg.SourcePath())
+		} else {
+			fmt.Printf("⚠️  Seguridad: Basic Auth DESACTIVADO (sin usuarios en /etc/dockeretior.conf). Usa 'sudo dockeretior --daemon-ctl set-auth prometheus' para activarlo.\n")
+		}
+		if warn := webCfg.PermissionsWarning(); warn != "" {
+			fmt.Printf("⚠️  %s\n", warn)
+		}
+		if srv.TLSEnabled() {
+			if webCfg.HasMTLS() {
+				fmt.Printf("Seguridad: HTTPS/TLS + mTLS ACTIVO (%s)\n", webCfg.TLSServerConfig.CertFile)
+			} else {
+				fmt.Printf("Seguridad: HTTPS/TLS ACTIVO (%s)\n", webCfg.TLSServerConfig.CertFile)
+			}
+		}
 		if cfg.OTLPEndpoint != "" {
 			fmt.Printf("OTLP HTTP push habilitado -> %s\n", cfg.OTLPEndpoint)
 		}
@@ -718,7 +758,14 @@ func main() {
 			fmt.Println("❌ Error: No se puede conectar al socket de Docker.")
 			os.Exit(1)
 		}
-		rep, err := autodoctor.RunAudit(context.Background(), dockerAPI)
+		auditOpts := autodoctor.AuditOptions{}
+		stCtx, stCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		st := daemon.NewSystemManagerWithAddr(overrideAddr).Status(stCtx)
+		stCancel()
+		if st.Active && !st.AuthEnabled && telemetry.IsNonLoopbackAddr(st.ListenAddr) {
+			auditOpts.TelemetryExposedAddr = st.ListenAddr
+		}
+		rep, err := autodoctor.RunAuditWithOptions(context.Background(), dockerAPI, auditOpts)
 		if err != nil {
 			fmt.Printf("❌ Error ejecutando diagnóstico: %v\n", err)
 			os.Exit(1)
@@ -806,13 +853,158 @@ func bindTelemetryListener(listenAddr string, autoPort, autoPortExplicit, isTTY 
 	return telemetry.ListenWithFallback(listenAddr, true, 100)
 }
 
-func runDaemonCtl(action, overrideAddr, listenAddr, portArg string, explicitAddr, autoPort, autoPortExplicit, isTTY bool) error {
+func targetWebConfigPath(explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	if os.Geteuid() == 0 {
+		return telemetry.SystemWebConfigPath
+	}
+	return telemetry.UserWebConfigPath()
+}
+
+func readPasswordForAuth(in *os.File, out io.Writer, isTTY bool, allowGenerate bool) (password string, generated bool, err error) {
+	if isTTY {
+		if allowGenerate {
+			fmt.Fprint(out, "Contraseña (Enter para generar una aleatoria segura): ")
+		} else {
+			fmt.Fprint(out, "Contraseña: ")
+		}
+		pwBytes, rErr := term.ReadPassword(int(in.Fd()))
+		fmt.Fprintln(out)
+		if rErr != nil {
+			return "", false, rErr
+		}
+		pw := string(pwBytes)
+		if pw == "" {
+			if !allowGenerate {
+				return "", false, fmt.Errorf("la contraseña no puede estar vacía")
+			}
+			gen, gErr := telemetry.GenerateRandomPassword(24)
+			return gen, true, gErr
+		}
+		fmt.Fprint(out, "Repite la contraseña: ")
+		pw2Bytes, rErr := term.ReadPassword(int(in.Fd()))
+		fmt.Fprintln(out)
+		if rErr != nil {
+			return "", false, rErr
+		}
+		if string(pw2Bytes) != pw {
+			return "", false, fmt.Errorf("las contraseñas no coinciden")
+		}
+		return pw, false, nil
+	}
+
+	reader := bufio.NewReader(in)
+	line, rErr := reader.ReadString('\n')
+	if rErr != nil && !errors.Is(rErr, io.EOF) {
+		return "", false, rErr
+	}
+	pw := strings.TrimRight(line, "\r\n")
+	if pw == "" {
+		if !allowGenerate {
+			return "", false, fmt.Errorf("entrada vacía por stdin")
+		}
+		gen, gErr := telemetry.GenerateRandomPassword(24)
+		return gen, true, gErr
+	}
+	return pw, false, nil
+}
+
+func runDaemonCtl(action, overrideAddr, listenAddr, arg0, webConfigPath string, explicitAddr, autoPort, autoPortExplicit, isTTY bool) error {
+	switch action {
+	case "hash-password":
+		pw, _, err := readPasswordForAuth(os.Stdin, os.Stderr, isTTY, false)
+		if err != nil {
+			return err
+		}
+		hash, err := telemetry.HashPassword(pw)
+		if err != nil {
+			return err
+		}
+		fmt.Println(hash)
+		return nil
+
+	case "set-auth":
+		username := strings.TrimSpace(arg0)
+		if username == "" {
+			username = "prometheus"
+		}
+		targetPath := targetWebConfigPath(webConfigPath)
+		pw, generated, err := readPasswordForAuth(os.Stdin, os.Stderr, isTTY, true)
+		if err != nil {
+			return err
+		}
+		hash, err := telemetry.HashPassword(pw)
+		if err != nil {
+			return err
+		}
+		if err := telemetry.UpsertBasicAuthUser(targetPath, username, hash); err != nil {
+			return fmt.Errorf("no se pudo escribir %s: %w", targetPath, err)
+		}
+		fmt.Printf("✔ Basic Auth (bcrypt) configurado para usuario %q en %s (permisos 0600).\n", username, targetPath)
+		if generated {
+			fmt.Printf("🔑 Contraseña generada (guárdala ahora, no se volverá a mostrar): %s\n", pw)
+		}
+
+		ctl := daemon.NewSystemManagerWithAddr(overrideAddr)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if ctl.Status(ctx).Active {
+			if msg, rErr := ctl.Restart(ctx); rErr != nil {
+				fmt.Fprintf(os.Stderr, "⚠️  Configuración guardada, pero no se pudo reiniciar el daemon: %v\n", rErr)
+			} else if msg != "" {
+				fmt.Println(msg)
+			}
+		}
+
+		fmt.Printf(`
+Bloque listo para prometheus.yml:
+  scrape_configs:
+    - job_name: dockeretior
+      metrics_path: /metrics
+      basic_auth:
+        username: %s
+        password_file: /etc/prometheus/secrets/dockeretior.pass
+      static_configs:
+        - targets: ["<IP_SERVIDOR>:%d"]
+`, username, max(1, telemetry.ExtractPort(listenAddr)))
+		return nil
+
+	case "remove-auth":
+		username := strings.TrimSpace(arg0)
+		if username == "" {
+			return fmt.Errorf("indica el usuario a eliminar (ej: sudo dockeretior --daemon-ctl remove-auth prometheus)")
+		}
+		targetPath := targetWebConfigPath(webConfigPath)
+		removed, err := telemetry.RemoveBasicAuthUser(targetPath, username)
+		if err != nil {
+			return fmt.Errorf("no se pudo actualizar %s: %w", targetPath, err)
+		}
+		if !removed {
+			fmt.Printf("ℹ️  El usuario %q no existía en %s.\n", username, targetPath)
+			return nil
+		}
+		fmt.Printf("✔ Usuario %q eliminado de %s.\n", username, targetPath)
+		ctl := daemon.NewSystemManagerWithAddr(overrideAddr)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if ctl.Status(ctx).Active {
+			if msg, rErr := ctl.Restart(ctx); rErr != nil {
+				fmt.Fprintf(os.Stderr, "⚠️  Configuración guardada, pero no se pudo reiniciar el daemon: %v\n", rErr)
+			} else if msg != "" {
+				fmt.Println(msg)
+			}
+		}
+		return nil
+	}
+
 	ctl := daemon.NewSystemManagerWithAddr(overrideAddr)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	if action == "set-port" {
-		target := portArg
+		target := arg0
 		if target == "" && explicitAddr {
 			target = listenAddr
 		}
@@ -866,6 +1058,10 @@ func runDaemonCtl(action, overrideAddr, listenAddr, portArg string, explicitAddr
 	switch action {
 	case "status":
 		st := ctl.Status(ctx)
+		tlsLabel := "HTTP (sin TLS)"
+		if st.TLSEnabled {
+			tlsLabel = "HTTPS/TLS"
+		}
 		fmt.Printf("Backend    : %s\n", st.Backend)
 		fmt.Printf("Unidad     : %s (instalada: %t)\n", st.UnitPath, st.UnitInstalled)
 		fmt.Printf("Estado     : %s (PID %d)\n", st.ActiveState, st.PID)
@@ -875,6 +1071,7 @@ func runDaemonCtl(action, overrideAddr, listenAddr, portArg string, explicitAddr
 			fmt.Printf("Conflicto  : ocupado por otro proceso (libre sugerido: %s)\n", st.SuggestedAddr)
 		}
 		fmt.Printf("Endpoint   : %s (healthz OK: %t)\n", st.MetricsURL, st.HealthOK)
+		fmt.Printf("Seguridad  : %s │ %s │ %s\n", st.AuthNote, tlsLabel, st.WebConfigPath)
 		fmt.Printf("Resumen    : %s\n", st.Summary)
 		if st.RawStatus != "" {
 			fmt.Printf("\n%s\n", st.RawStatus)
@@ -897,7 +1094,7 @@ func runDaemonCtl(action, overrideAddr, listenAddr, portArg string, explicitAddr
 	case "logs":
 		msg, err = ctl.Logs(ctx, 80)
 	default:
-		return fmt.Errorf("acción desconocida %q (usa: start|stop|restart|enable|disable|status|install|uninstall|logs|set-port)", action)
+		return fmt.Errorf("acción desconocida %q (usa: start|stop|restart|enable|disable|status|install|uninstall|logs|set-port|set-auth|remove-auth|hash-password)", action)
 	}
 	if msg != "" {
 		fmt.Println(msg)

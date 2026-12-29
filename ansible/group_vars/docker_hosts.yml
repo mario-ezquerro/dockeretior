@@ -1,0 +1,45 @@
+---
+# Variables no secretas para el despliegue masivo de Dockeretior.
+# Los secretos (contraseña y salt bcrypt) deben ir en group_vars/vault.yml cifrado con ansible-vault.
+
+# Repositorio RPM oficial de Dockeretior (GitHub Pages)
+dockeretior_repo_url: "https://mario-ezquerro.github.io/dockeretior/rpm/dockeretior.repo"
+dockeretior_package_name: "dockereitor"
+
+# Dirección y puerto del daemon OpenTelemetry/Prometheus (/metrics)
+# Ejemplos: ":8080", "10.0.0.11:8080", "127.0.0.1:8080"
+dockeretior_metrics_addr: ":8080"
+dockeretior_metrics_port: 8080
+dockeretior_auto_port: false
+
+# Intervalos de recolección
+dockeretior_scrape_interval: "15s"
+dockeretior_audit_interval: "60s"
+
+# Push OTLP HTTP opcional hacia un OpenTelemetry Collector (vacío = solo pull Prometheus)
+dockeretior_otlp_endpoint: ""
+
+# Seguridad HTTP Basic Auth en /etc/dockeretior.conf (estilo node_exporter)
+dockeretior_basic_auth_enabled: true
+dockeretior_metrics_user: "prometheus"
+
+# Seguridad HTTPS/TLS opcional en /etc/dockeretior.conf
+dockeretior_tls_enabled: false
+dockeretior_tls_dir: "/etc/dockeretior/tls"
+dockeretior_tls_cert_file: "{{ dockeretior_tls_dir }}/tls.crt"
+dockeretior_tls_key_file: "{{ dockeretior_tls_dir }}/tls.key"
+dockeretior_tls_min_version: "TLS12"
+# Rutas locales en el nodo de control de Ansible (si dockeretior_tls_enabled: true)
+dockeretior_tls_cert_src: ""
+dockeretior_tls_key_src: ""
+
+# mTLS opcional (requiere dockeretior_tls_enabled: true)
+dockeretior_mtls_enabled: false
+dockeretior_tls_client_ca_file: "{{ dockeretior_tls_dir }}/ca.crt"
+dockeretior_tls_client_auth_type: "RequireAndVerifyClientCert"
+dockeretior_tls_client_ca_src: ""
+
+# Reglas firewalld (abre dockeretior_metrics_port solo a las IPs/redes de Prometheus)
+dockeretior_manage_firewalld: true
+dockeretior_prometheus_cidrs:
+  - "10.0.0.50/32"

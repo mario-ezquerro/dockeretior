@@ -527,8 +527,12 @@ func (m AppModel) runAuditCmd() tea.Cmd {
 		return nil
 	}
 	cli := m.cli
+	opts := autodoctor.AuditOptions{}
+	if m.daemonStatus.Active && !m.daemonStatus.AuthEnabled && telemetry.IsNonLoopbackAddr(m.daemonStatus.ListenAddr) {
+		opts.TelemetryExposedAddr = m.daemonStatus.ListenAddr
+	}
 	return func() tea.Msg {
-		rep, err := autodoctor.RunAudit(context.Background(), cli)
+		rep, err := autodoctor.RunAuditWithOptions(context.Background(), cli, opts)
 		return auditFinishedMsg{report: rep, err: err}
 	}
 }

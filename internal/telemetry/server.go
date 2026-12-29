@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -231,45 +232,102 @@ func ListenWithFallback(preferredAddr string, autoFallback bool, maxAttempts int
 // Server exposes OpenTelemetry metrics in Prometheus format on cAdvisor's port/paths with no web UI.
 type Server struct {
 	exporter   *Exporter
+	webCfg     *WebConfig
+	tlsConfig  *tls.Config
 	httpSrv    *http.Server
 	mux        *http.ServeMux
 	mu         sync.RWMutex
 	activeAddr string
 }
 
-// NewServer creates a Server wrapping the provided Exporter.
+// NewServer creates a Server wrapping the provided Exporter using exp.Config().WebConfig if present.
 func NewServer(exp *Exporter) *Server {
+	srv, err := NewServerWithWebConfig(exp, exp.Config().WebConfig)
+	if err != nil {
+		// Fall back only when caller didn't pre-validate via NewServerWithWebConfig.
+		srv = newServerUnchecked(exp, nil, nil)
+	}
+	return srv
+}
+
+// NewServerWithWebConfig creates a Server applying Basic Auth (bcrypt) and optional TLS/mTLS from wc.
+func NewServerWithWebConfig(exp *Exporter, wc *WebConfig) (*Server, error) {
+	if err := ValidateWebConfig(wc); err != nil {
+		return nil, err
+	}
+	tlsCfg, err := wc.BuildTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	return newServerUnchecked(exp, wc, tlsCfg), nil
+}
+
+func newServerUnchecked(exp *Exporter, wc *WebConfig, tlsCfg *tls.Config) *Server {
 	cfg := exp.Config()
 	mux := http.NewServeMux()
 
-	promHandler := promhttp.HandlerFor(exp.Registry(), promhttp.HandlerOpts{})
-	mux.Handle(cfg.MetricsPath, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	authMode := "none"
+	if wc.HasBasicAuth() {
+		authMode = "basic"
+	}
+	tlsMode := "off"
+	if tlsCfg != nil {
+		tlsMode = "on"
+	}
+
+	setHeaders := func(w http.ResponseWriter) {
 		w.Header().Set(VersionHeader, cfg.Version)
-		promHandler.ServeHTTP(w, r)
-	}))
+		w.Header().Set(AuthHeader, authMode)
+		w.Header().Set(TLSHeader, tlsMode)
+	}
+
+	wrapAuth := func(next http.Handler) http.Handler {
+		if !wc.HasBasicAuth() {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				setHeaders(w)
+				next.ServeHTTP(w, r)
+			})
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			setHeaders(w)
+			user, pass, ok := r.BasicAuth()
+			if !ok || !wc.VerifyBasicAuth(user, pass) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="dockeretior"`)
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte("Unauthorized\n"))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+
+	promHandler := promhttp.HandlerFor(exp.Registry(), promhttp.HandlerOpts{})
+	mux.Handle(cfg.MetricsPath, wrapAuth(promHandler))
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(VersionHeader, cfg.Version)
+		setHeaders(w)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
 
-	indexBody := fmt.Sprintf("dockeretior OpenTelemetry Exporter v%s\nendpoints:\n  %s  Prometheus exposition format\n  /healthz  Health check\n",
-		cfg.Version, cfg.MetricsPath)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	indexBody := fmt.Sprintf("dockeretior OpenTelemetry Exporter v%s\nauth: %s | tls: %s\nendpoints:\n  %s  Prometheus exposition format\n  /healthz  Health check\n",
+		cfg.Version, authMode, tlsMode, cfg.MetricsPath)
+	mux.Handle("/", wrapAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set(VersionHeader, cfg.Version)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(indexBody))
-	})
+	})))
 
 	return &Server{
 		exporter:   exp,
+		webCfg:     wc,
+		tlsConfig:  tlsCfg,
 		mux:        mux,
 		activeAddr: cfg.ListenAddr,
 		httpSrv: &http.Server{
@@ -294,12 +352,26 @@ func (s *Server) ActiveAddr() string {
 	return s.activeAddr
 }
 
-// Serve runs background telemetry collection and serves HTTP on ln until ctx is canceled.
+// TLSEnabled reports whether this server serves HTTPS.
+func (s *Server) TLSEnabled() bool {
+	return s.tlsConfig != nil
+}
+
+// AuthEnabled reports whether HTTP Basic Auth is enforced.
+func (s *Server) AuthEnabled() bool {
+	return s.webCfg.HasBasicAuth()
+}
+
+// Serve runs background telemetry collection and serves HTTP(S) on ln until ctx is canceled.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	preferredHost, _, _ := splitAddrHostPort(s.httpSrv.Addr)
 	s.mu.Lock()
 	s.activeAddr = listenerDisplayAddr(preferredHost, ln.Addr())
 	s.mu.Unlock()
+
+	if s.tlsConfig != nil {
+		ln = tls.NewListener(ln, s.tlsConfig)
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

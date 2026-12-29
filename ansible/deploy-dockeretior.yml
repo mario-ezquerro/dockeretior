@@ -1,0 +1,154 @@
+---
+- name: Desplegar y asegurar Dockeretior (OpenTelemetry / Prometheus) en flota Linux
+  hosts: docker_hosts
+  become: true
+  serial: 5
+
+  vars_files:
+    - group_vars/docker_hosts.yml
+    # Crea group_vars/vault.yml a partir de group_vars/vault.yml.example y cífralo con ansible-vault
+    - group_vars/vault.yml
+
+  handlers:
+    - name: Reiniciar dockeretior
+      ansible.builtin.systemd:
+        name: dockeretior.service
+        state: restarted
+        daemon_reload: true
+
+    - name: Recargar firewalld
+      ansible.builtin.service:
+        name: firewalld
+        state: reloaded
+
+  tasks:
+    - name: Añadir repositorio DNF oficial de Dockeretior
+      ansible.builtin.get_url:
+        url: "{{ dockeretior_repo_url }}"
+        dest: /etc/yum.repos.d/dockeretior.repo
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Instalar paquete dockereitor (binario estático + servicio systemd)
+      ansible.builtin.dnf:
+        name: "{{ dockeretior_package_name }}"
+        state: present
+        update_cache: true
+
+    - name: Crear directorio de certificados TLS (si TLS está activado)
+      ansible.builtin.file:
+        path: "{{ dockeretior_tls_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      when: dockeretior_tls_enabled | bool
+
+    - name: Desplegar certificado y clave TLS del servidor
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: "{{ dockeretior_tls_cert_src }}", dest: "{{ dockeretior_tls_cert_file }}", mode: "0644" }
+        - { src: "{{ dockeretior_tls_key_src }}", dest: "{{ dockeretior_tls_key_file }}", mode: "0600" }
+      no_log: true
+      when:
+        - dockeretior_tls_enabled | bool
+        - dockeretior_tls_cert_src | length > 0
+        - dockeretior_tls_key_src | length > 0
+      notify: Reiniciar dockeretior
+
+    - name: Desplegar CA cliente para mTLS (opcional)
+      ansible.builtin.copy:
+        src: "{{ dockeretior_tls_client_ca_src }}"
+        dest: "{{ dockeretior_tls_client_ca_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when:
+        - dockeretior_tls_enabled | bool
+        - dockeretior_mtls_enabled | bool
+        - dockeretior_tls_client_ca_src | length > 0
+      notify: Reiniciar dockeretior
+
+    - name: Desplegar variables de entorno en /etc/sysconfig/dockeretior (0644)
+      ansible.builtin.template:
+        src: templates/dockeretior.env.j2
+        dest: /etc/sysconfig/dockeretior
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reiniciar dockeretior
+
+    - name: Desplegar /etc/dockeretior.conf con Basic Auth bcrypt y TLS opcional (0600)
+      ansible.builtin.template:
+        src: templates/dockeretior.conf.j2
+        dest: /etc/dockeretior.conf
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      notify: Reiniciar dockeretior
+
+    - name: Comprobar estado de firewalld
+      ansible.builtin.command: systemctl is-active firewalld
+      register: firewalld_status
+      changed_when: false
+      failed_when: false
+      when: dockeretior_manage_firewalld | bool
+
+    - name: Permitir acceso al puerto de telemetría solo desde IPs/redes de Prometheus
+      ansible.posix.firewalld:
+        rich_rule: >-
+          rule family="ipv4" source address="{{ item }}"
+          port protocol="tcp" port="{{ dockeretior_metrics_port }}" accept
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ dockeretior_prometheus_cidrs }}"
+      when:
+        - dockeretior_manage_firewalld | bool
+        - firewalld_status.rc | default(1) == 0
+      notify: Recargar firewalld
+
+    - name: Habilitar e iniciar dockeretior.service
+      ansible.builtin.systemd:
+        name: dockeretior.service
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Aplicar reinicios pendientes antes de verificar el endpoint
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verificar /healthz local (siempre HTTP 200)
+      ansible.builtin.uri:
+        url: "{{ 'https' if (dockeretior_tls_enabled | bool) else 'http' }}://127.0.0.1:{{ dockeretior_metrics_port }}/healthz"
+        validate_certs: false
+        status_code: 200
+      register: healthz_check
+      retries: 5
+      delay: 2
+      until: healthz_check.status == 200
+
+    - name: Verificar que /metrics rechaza peticiones sin credenciales (HTTP 401)
+      ansible.builtin.uri:
+        url: "{{ 'https' if (dockeretior_tls_enabled | bool) else 'http' }}://127.0.0.1:{{ dockeretior_metrics_port }}/metrics"
+        validate_certs: false
+        status_code: 401
+      when: dockeretior_basic_auth_enabled | bool
+
+    - name: Verificar que /metrics responde 200 OK con Basic Auth
+      ansible.builtin.uri:
+        url: "{{ 'https' if (dockeretior_tls_enabled | bool) else 'http' }}://127.0.0.1:{{ dockeretior_metrics_port }}/metrics"
+        url_username: "{{ dockeretior_metrics_user }}"
+        url_password: "{{ vault_dockeretior_metrics_password }}"
+        force_basic_auth: true
+        validate_certs: false
+        status_code: 200
+      no_log: true
+      when: dockeretior_basic_auth_enabled | bool

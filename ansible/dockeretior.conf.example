@@ -1,0 +1,41 @@
+# /etc/dockeretior.conf — Ejemplo de referencia
+#
+# Permisos recomendados: 0600 (propietario root:root)
+#   sudo chown root:root /etc/dockeretior.conf
+#   sudo chmod 0600 /etc/dockeretior.conf
+#
+# Esquema YAML idéntico a web.config.yml de prometheus/node_exporter:
+#
+# 1) Regla de autenticación:
+#    - Si 'basic_auth_users' contiene al menos un usuario, /metrics y / exigen
+#      HTTP Basic Auth (devolviendo 401 Unauthorized si faltan o fallan credenciales).
+#    - Si 'basic_auth_users' está vacío, comentado o el fichero no existe,
+#      /metrics NO pide contraseña.
+#    - /healthz siempre responde 200 OK para sondas locales e incluye la cabecera
+#      X-Dockeretior-Auth: basic|none y X-Dockeretior-TLS: on|off.
+#
+# 2) Seguridad de las claves:
+#    - NUNCA se admiten contraseñas en texto plano.
+#    - Todos los valores deben ser hashes bcrypt ($2a$, $2b$ o $2y$).
+#    - Para generar un hash:
+#        dockeretior --daemon-ctl hash-password
+#    - O para configurar el fichero directamente:
+#        sudo dockeretior --daemon-ctl set-auth prometheus
+#    - O en Ansible (con salt fijo en Vault para idempotencia):
+#        "{{ vault_dockeretior_metrics_password | password_hash('bcrypt', vault_dockeretior_bcrypt_salt) }}"
+
+basic_auth_users:
+  # Usuario "prometheus" con hash bcrypt de ejemplo (¡REEMPLÁZALO antes de usarlo en producción!)
+  prometheus: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+
+# Opcional: cifrado HTTPS/TLS y autenticación mutua mTLS (mismo esquema que node_exporter)
+# Si se define cert_file + key_file, el daemon sirve HTTPS y recarga los certificados
+# automáticamente cuando cambia su mtime en disco.
+#
+# tls_server_config:
+#   cert_file: /etc/dockeretior/tls.crt
+#   key_file: /etc/dockeretior/tls.key
+#   min_version: TLS12              # TLS12 (por defecto) o TLS13
+#   # Opcional para exigir certificado cliente (mTLS):
+#   # client_ca_file: /etc/dockeretior/ca.crt
+#   # client_auth_type: RequireAndVerifyClientCert

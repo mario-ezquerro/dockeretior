@@ -38,6 +38,8 @@ type Config struct {
 	ScrapeInterval time.Duration
 	AuditInterval  time.Duration
 	Version        string
+	WebConfigPath  string
+	WebConfig      *WebConfig
 }
 
 func (c Config) withDefaults() Config {
@@ -251,7 +253,11 @@ func (e *Exporter) RefreshNow(ctx context.Context, forceAudit bool) {
 	var auditRep *autodoctor.HealthReport
 	if needAudit && ctx.Err() == nil {
 		aCtx, aCancel := context.WithTimeout(ctx, 10*time.Second)
-		if rep, aErr := autodoctor.RunAuditWithOptions(aCtx, e.cli, autodoctor.AuditOptions{DisableHistory: true}); aErr == nil {
+		auditOpts := autodoctor.AuditOptions{DisableHistory: true}
+		if !e.cfg.WebConfig.HasBasicAuth() && IsNonLoopbackAddr(e.cfg.ListenAddr) {
+			auditOpts.TelemetryExposedAddr = e.cfg.ListenAddr
+		}
+		if rep, aErr := autodoctor.RunAuditWithOptions(aCtx, e.cli, auditOpts); aErr == nil {
 			auditRep = rep
 		}
 		aCancel()

@@ -216,3 +216,22 @@ func TestRunAuditWithOptions(t *testing.T) {
 		t.Errorf("expected real RAM creep trend for pg, got trends: %+v", rep.Trends)
 	}
 }
+
+func TestRunAuditTelemetryNoAuthWarning(t *testing.T) {
+	rep, err := RunAuditWithOptions(context.Background(), &fakeDockerAPI{}, AuditOptions{
+		DisableHistory:       true,
+		TelemetryExposedAddr: ":8080",
+	})
+	if err != nil {
+		t.Fatalf("RunAuditWithOptions failed: %v", err)
+	}
+	var found bool
+	for _, iss := range rep.Issues {
+		if iss.ID == "sec_telemetry_no_auth" && iss.Category == CategorySecurity && iss.Severity == SeverityWarning {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected sec_telemetry_no_auth warning issue, got %+v", rep.Issues)
+	}
+}

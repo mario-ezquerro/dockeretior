@@ -1,0 +1,27 @@
+# Gestionado automáticamente por Ansible (no editar a mano)
+# Permisos: 0600 root:root
+# Esquema compatible con web.config.yml de prometheus/node_exporter
+
+{% if dockeretior_basic_auth_enabled | default(true) | bool %}
+basic_auth_users:
+{% if vault_dockeretior_metrics_password_hash is defined and vault_dockeretior_metrics_password_hash | length > 0 %}
+  {{ dockeretior_metrics_user }}: "{{ vault_dockeretior_metrics_password_hash }}"
+{% else %}
+  {{ dockeretior_metrics_user }}: "{{ vault_dockeretior_metrics_password | password_hash('bcrypt', vault_dockeretior_bcrypt_salt) }}"
+{% endif %}
+{% else %}
+# Basic Auth desactivado (si no hay usuarios en basic_auth_users, /metrics no pide clave)
+# basic_auth_users:
+#   prometheus: "$2a$10$..."
+{% endif %}
+{% if dockeretior_tls_enabled | default(false) | bool %}
+
+tls_server_config:
+  cert_file: "{{ dockeretior_tls_cert_file }}"
+  key_file: "{{ dockeretior_tls_key_file }}"
+  min_version: "{{ dockeretior_tls_min_version | default('TLS12') }}"
+{% if dockeretior_mtls_enabled | default(false) | bool %}
+  client_ca_file: "{{ dockeretior_tls_client_ca_file }}"
+  client_auth_type: "{{ dockeretior_tls_client_auth_type | default('RequireAndVerifyClientCert') }}"
+{% endif %}
+{% endif %}

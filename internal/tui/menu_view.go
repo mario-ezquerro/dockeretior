@@ -141,6 +141,21 @@ func renderMainMenuView(
 		}
 		extra = fmt.Sprintf(" (%s) PID %s", enLabel, pidStr)
 	}
+	if ds.Active && (ds.AuthEnabled || ds.TLSEnabled) {
+		badge := ""
+		switch {
+		case ds.AuthEnabled && ds.TLSEnabled:
+			badge = " [Auth+TLS]"
+		case ds.AuthEnabled:
+			badge = " [Auth]"
+		case ds.TLSEnabled:
+			badge = " [TLS]"
+		}
+		baseW := runewidth.StringWidth("OTel " + addr + " " + daemonState + extra)
+		if baseW+runewidth.StringWidth(badge) <= innerW {
+			extra += badge
+		}
+	}
 	daemonLine1 := ncPlainStyle.Render("OTel "+addr+" ") +
 		stateStyle.Render(daemonState) +
 		ncDimStyle.Render(extra)

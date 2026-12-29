@@ -1,0 +1,17 @@
+---
+# Plantilla de secretos para Ansible Vault.
+# Copia este fichero a group_vars/vault.yml, sustituye los valores y cífralo con:
+#   ansible-vault encrypt group_vars/vault.yml
+
+# Contraseña en texto claro que también usarás en /etc/prometheus/secrets/dockeretior.pass
+# y en la tarea de verificación HTTP del playbook.
+vault_dockeretior_metrics_password: "CAMBIA_ESTA_CONTRASENA_LARGA_Y_ALEATORIA"
+
+# Salt fijo de exactamente 22 caracteres del alfabeto bcrypt (./A-Za-z0-9)
+# para que password_hash('bcrypt', salt) sea 100% idempotente en cada ejecución de Ansible.
+vault_dockeretior_bcrypt_salt: "AbCdEfGhIjKlMnOpQrStUv"
+
+# Alternativa (si no tienes passlib instalado en el nodo de control de Ansible):
+# genera el hash con 'dockeretior --daemon-ctl hash-password' y descomenta esta línea.
+# Si está definida, la plantilla dockeretior.conf.j2 la usa directamente.
+# vault_dockeretior_metrics_password_hash: "$2a$10$..."

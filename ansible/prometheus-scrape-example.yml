@@ -1,0 +1,56 @@
+# Ejemplo de configuración en el servidor Prometheus (prometheus.yml)
+# para recolectar métricas de múltiples hosts Dockeretior protegidos con Basic Auth.
+#
+# Antes de recargar Prometheus, crea el fichero de contraseña con permisos estrictos:
+#   sudo install -d -m 0750 -o root -g prometheus /etc/prometheus/secrets
+#   sudo sh -c 'printf "%s" "TU_CLAVE_SEGURA" > /etc/prometheus/secrets/dockeretior.pass'
+#   sudo chown root:prometheus /etc/prometheus/secrets/dockeretior.pass
+#   sudo chmod 0640 /etc/prometheus/secrets/dockeretior.pass
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Opción 1: lista estática de servidores (HTTP + Basic Auth)
+  - job_name: dockeretior
+    metrics_path: /metrics
+    scrape_interval: 15s
+    basic_auth:
+      username: prometheus
+      password_file: /etc/prometheus/secrets/dockeretior.pass
+    static_configs:
+      - targets:
+          - "10.0.0.11:8080"
+          - "10.0.0.12:8080"
+          - "10.0.0.13:8080"
+        labels:
+          env: prod
+
+  # Opción 2: descubrimiento por fichero (ideal para inventarios grandes generados por Ansible)
+  # - job_name: dockeretior_sd
+  #   metrics_path: /metrics
+  #   basic_auth:
+  #     username: prometheus
+  #     password_file: /etc/prometheus/secrets/dockeretior.pass
+  #   file_sd_configs:
+  #     - files:
+  #         - /etc/prometheus/targets/dockeretior_*.yml
+  #       refresh_interval: 60s
+
+  # Opción 3: HTTPS/TLS + Basic Auth (y mTLS opcional si activas client_ca_file en /etc/dockeretior.conf)
+  # - job_name: dockeretior_tls
+  #   scheme: https
+  #   metrics_path: /metrics
+  #   basic_auth:
+  #     username: prometheus
+  #     password_file: /etc/prometheus/secrets/dockeretior.pass
+  #   tls_config:
+  #     ca_file: /etc/prometheus/certs/dockeretior-ca.crt
+  #     # Solo necesario si activaste mTLS (client_ca_file):
+  #     # cert_file: /etc/prometheus/certs/prometheus-client.crt
+  #     # key_file: /etc/prometheus/certs/prometheus-client.key
+  #   static_configs:
+  #     - targets:
+  #         - "10.0.0.11:8080"
+  #         - "10.0.0.12:8080"

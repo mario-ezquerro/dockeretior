@@ -14,8 +14,9 @@ import (
 
 // AuditOptions configures optional behaviors of an AutoDoctor audit.
 type AuditOptions struct {
-	HistoryPath    string
-	DisableHistory bool
+	HistoryPath          string
+	DisableHistory       bool
+	TelemetryExposedAddr string
 }
 
 // ComputeHealthScore computes the global health score (0-100), label, and badge from a list of issues.
@@ -411,6 +412,21 @@ func RunAuditWithOptions(ctx context.Context, cli docker.API, opts AuditOptions)
 		containersSummary = fmt.Sprintf("%d activos (%d unhealthy), %d detenidos.", runningCount, unhealthyCount, stoppedCount)
 	} else if stoppedCount > 0 {
 		containersSummary = fmt.Sprintf("%d activos, %d detenidos.", runningCount, stoppedCount)
+	}
+
+	if opts.TelemetryExposedAddr != "" {
+		securityCount++
+		issues = append(issues, Issue{
+			ID:             "sec_telemetry_no_auth",
+			Category:       CategorySecurity,
+			Severity:       SeverityWarning,
+			Title:          fmt.Sprintf("Endpoint de telemetría (%s) expuesto sin Basic Auth", opts.TelemetryExposedAddr),
+			Target:         opts.TelemetryExposedAddr,
+			Description:    "El exportador OpenTelemetry/Prometheus escucha en red sin autenticación HTTP Basic Auth configurada.",
+			RootCause:      "No se han definido usuarios en 'basic_auth_users' dentro de /etc/dockeretior.conf.",
+			Recommendation: "Activa Basic Auth (bcrypt) con 'sudo dockeretior --daemon-ctl set-auth prometheus' o despliega /etc/dockeretior.conf (chmod 600) vía Ansible.",
+			Timestamp:      now,
+		})
 	}
 
 	secSev := SeverityOK

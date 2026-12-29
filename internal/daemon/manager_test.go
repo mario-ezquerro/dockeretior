@@ -153,3 +153,65 @@ func TestSetListenAddrAndEnvUpdate(t *testing.T) {
 		t.Errorf("expected persisted ListenAddr=:9191, got %q", loaded.ListenAddr)
 	}
 }
+
+func TestProbeDockeretiorInfoAndAuthPreview(t *testing.T) {
+	// HTTP server with Basic Auth headers
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Dockeretior-Version", "1.6.1")
+		w.Header().Set("X-Dockeretior-Auth", "basic")
+		w.Header().Set("X-Dockeretior-TLS", "off")
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok\n"))
+			return
+		}
+		if r.URL.Path == "/metrics" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="dockeretior"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("Unauthorized\n"))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	info := ProbeDockeretiorInfo(context.Background(), addr)
+	if !info.IsOurs || !info.HealthOK || !info.AuthEnabled || info.TLSEnabled {
+		t.Fatalf("unexpected HTTP ProbeInfo: %+v", info)
+	}
+	preview, err := FetchMetricsPreview(context.Background(), addr, 20)
+	if err != nil {
+		t.Fatalf("expected nil error on 401 preview, got %v", err)
+	}
+	if !strings.Contains(preview, "Basic Auth activo") || strings.Contains(preview, "/metrics/metrics") {
+		t.Errorf("unexpected 401 preview:\n%s", preview)
+	}
+
+	// Self-signed HTTPS server with Basic Auth headers
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Dockeretior-Version", "1.6.1")
+		w.Header().Set("X-Dockeretior-Auth", "basic")
+		w.Header().Set("X-Dockeretior-TLS", "on")
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok\n"))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer tlsSrv.Close()
+
+	tlsAddr := strings.TrimPrefix(tlsSrv.URL, "https://")
+	tlsInfo := ProbeDockeretiorInfo(context.Background(), tlsAddr)
+	if !tlsInfo.IsOurs || !tlsInfo.HealthOK || !tlsInfo.AuthEnabled || !tlsInfo.TLSEnabled {
+		t.Fatalf("unexpected HTTPS ProbeInfo: %+v", tlsInfo)
+	}
+	tlsPreview, err := FetchMetricsPreview(context.Background(), tlsAddr, 20)
+	if err != nil {
+		t.Fatalf("expected nil error on HTTPS 401 preview, got %v", err)
+	}
+	if !strings.Contains(tlsPreview, "curl -k") || !strings.Contains(tlsPreview, "https://") {
+		t.Errorf("expected https curl -k hint in TLS 401 preview:\n%s", tlsPreview)
+	}
+}

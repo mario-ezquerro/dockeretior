@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -77,6 +78,11 @@ type Status struct {
 	SuggestedAddr  string
 	MetricsURL     string
 	HealthOK       bool
+	AuthEnabled    bool
+	AuthUsers      int
+	TLSEnabled     bool
+	WebConfigPath  string
+	AuthNote       string
 	RawStatus      string
 	RecentLogs     string
 	Summary        string
@@ -383,51 +389,66 @@ func normalizeLocalBaseURL(listenAddr string) string {
 	return fmt.Sprintf("http://%s", net.JoinHostPort(host, port))
 }
 
-// ProbeHealth verifies that the endpoint responds 200 OK on /healthz.
-func ProbeHealth(ctx context.Context, listenAddr string) bool {
-	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-
-	url := normalizeLocalBaseURL(listenAddr) + "/healthz"
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
-	if err != nil {
-		return false
-	}
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
-	return resp.StatusCode == http.StatusOK
+// ProbeInfo summarizes a live local probe of a dockeretior OpenTelemetry endpoint.
+type ProbeInfo struct {
+	HealthOK    bool
+	IsOurs      bool
+	AuthEnabled bool
+	TLSEnabled  bool
+	Scheme      string
 }
 
-// ProbeDockeretior verifies that listenAddr is served specifically by dockeretior
-// (avoiding false positives from cAdvisor, Tomcat, or other services on :8080).
-func ProbeDockeretior(ctx context.Context, listenAddr string) bool {
-	base := normalizeLocalBaseURL(listenAddr)
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
+func newProbeClient(timeout time.Duration, insecureTLS bool) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if insecureTLS {
+		// Strictly used for loopback local /healthz and /metrics status probes against self-signed TLS certs.
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+	}
+}
+
+func probeScheme(ctx context.Context, base string, insecureTLS bool) (ProbeInfo, bool) {
+	info := ProbeInfo{}
+	if strings.HasPrefix(base, "https://") {
+		info.Scheme = "https"
+	} else {
+		info.Scheme = "http"
+	}
+	client := newProbeClient(1500*time.Millisecond, insecureTLS)
 
 	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/healthz", nil)
 	if err != nil {
-		return false
+		return info, false
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return info, false
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
-	hasHdr := resp.Header.Get(telemetry.VersionHeader) != ""
+	verHdr := resp.Header.Get(telemetry.VersionHeader)
+	authHdr := resp.Header.Get(telemetry.AuthHeader)
+	tlsHdr := resp.Header.Get(telemetry.TLSHeader)
 	status := resp.StatusCode
 	_ = resp.Body.Close()
-	if status != http.StatusOK {
-		return false
+
+	if status == http.StatusBadRequest {
+		// Plain HTTP sent to a TLS listener returns 400; let caller retry HTTPS.
+		return info, false
 	}
-	if hasHdr {
-		return true
+	if status != http.StatusOK {
+		return info, true
+	}
+	info.HealthOK = true
+	if verHdr != "" {
+		info.IsOurs = true
+		info.AuthEnabled = strings.EqualFold(authHdr, "basic")
+		info.TLSEnabled = strings.EqualFold(tlsHdr, "on") || info.Scheme == "https"
+		return info, true
 	}
 
 	// Compatibility fallback for older dockeretior versions without X-Dockeretior-Version header.
@@ -435,36 +456,98 @@ func ProbeDockeretior(ctx context.Context, listenAddr string) bool {
 	defer idxCancel()
 	idxReq, err := http.NewRequestWithContext(idxCtx, http.MethodGet, base+"/", nil)
 	if err != nil {
-		return false
+		return info, true
 	}
 	idxResp, err := client.Do(idxReq)
 	if err != nil {
-		return false
+		return info, true
 	}
 	defer idxResp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(idxResp.Body, 256))
-	return idxResp.StatusCode == http.StatusOK && strings.HasPrefix(string(body), "dockeretior OpenTelemetry Exporter")
+	if idxResp.StatusCode == http.StatusOK && strings.HasPrefix(string(body), "dockeretior OpenTelemetry Exporter") {
+		info.IsOurs = true
+		info.TLSEnabled = info.Scheme == "https"
+	} else if idxResp.StatusCode == http.StatusUnauthorized && strings.Contains(idxResp.Header.Get("WWW-Authenticate"), `realm="dockeretior"`) {
+		info.IsOurs = true
+		info.AuthEnabled = true
+		info.TLSEnabled = info.Scheme == "https"
+	}
+	return info, true
 }
 
-// FetchMetricsPreview fetches up to maxLines non-empty lines from /metrics.
+// ProbeDockeretiorInfo probes listenAddr over HTTP and falls back to HTTPS for TLS-enabled daemons.
+func ProbeDockeretiorInfo(ctx context.Context, listenAddr string) ProbeInfo {
+	httpBase := normalizeLocalBaseURL(listenAddr)
+	if info, done := probeScheme(ctx, httpBase, false); done && (info.IsOurs || info.HealthOK) {
+		return info
+	}
+	httpsBase := strings.Replace(httpBase, "http://", "https://", 1)
+	if info, done := probeScheme(ctx, httpsBase, true); done {
+		return info
+	}
+	return ProbeInfo{}
+}
+
+// ProbeHealth verifies that the endpoint responds 200 OK on /healthz (HTTP or HTTPS).
+func ProbeHealth(ctx context.Context, listenAddr string) bool {
+	return ProbeDockeretiorInfo(ctx, listenAddr).HealthOK
+}
+
+// ProbeDockeretior verifies that listenAddr is served specifically by dockeretior
+// (avoiding false positives from cAdvisor, Tomcat, or other services on :8080).
+func ProbeDockeretior(ctx context.Context, listenAddr string) bool {
+	return ProbeDockeretiorInfo(ctx, listenAddr).IsOurs
+}
+
+// FetchMetricsPreview fetches up to maxLines lines from /metrics (handling HTTPS and Basic Auth 401 cleanly).
 func FetchMetricsPreview(ctx context.Context, listenAddr string, maxLines int) (string, error) {
 	if maxLines <= 0 {
 		maxLines = 80
 	}
+	httpBase := normalizeLocalBaseURL(listenAddr)
+	probe := ProbeDockeretiorInfo(ctx, listenAddr)
+	base := httpBase
+	insecureTLS := false
+	if probe.TLSEnabled || probe.Scheme == "https" {
+		base = strings.Replace(httpBase, "http://", "https://", 1)
+		insecureTLS = true
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	url := normalizeLocalBaseURL(listenAddr) + "/metrics"
+	url := base + "/metrics"
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := newProbeClient(3*time.Second, insecureTLS)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		curlCmd := fmt.Sprintf("  curl -fsS -u prometheus:TU_CLAVE %s | head -n 20", url)
+		if insecureTLS {
+			curlCmd = fmt.Sprintf("  curl -k -fsS -u prometheus:TU_CLAVE %s | head -n 20", url)
+		}
+		return strings.Join([]string{
+			"🔒 Basic Auth activo en /metrics (HTTP 401 sin credenciales).",
+			"   /healthz sigue respondiendo 200 OK para sondas locales.",
+			"",
+			"Para verificar desde consola:",
+			curlCmd,
+			"",
+			"En prometheus.yml:",
+			"  basic_auth:",
+			"    username: prometheus",
+			"    password_file: /etc/prometheus/secrets/dockeretior.pass",
+			"",
+			"Configuración: /etc/dockeretior.conf (chmod 600)",
+		}, "\n"), nil
+	}
 	if resp.StatusCode >= 400 {
 		return "", fmt.Errorf("/metrics returned HTTP %d", resp.StatusCode)
 	}
@@ -641,11 +724,42 @@ func (m *SystemManager) Status(ctx context.Context) Status {
 		}
 	}
 
-	ownDaemon := ProbeDockeretior(ctx, st.ListenAddr)
-	st.HealthOK = ownDaemon || (st.Active && ProbeHealth(ctx, st.ListenAddr))
+	probe := ProbeDockeretiorInfo(ctx, st.ListenAddr)
+	ownDaemon := probe.IsOurs
+	st.HealthOK = ownDaemon || (st.Active && probe.HealthOK)
 	if !st.Active && ownDaemon {
 		st.ActiveState = "active (externo)"
 		st.Active = true
+	}
+
+	insp := telemetry.InspectWebConfig("")
+	st.WebConfigPath = insp.Path
+	if insp.Readable {
+		st.AuthUsers = insp.UserCount
+	}
+	if ownDaemon {
+		st.AuthEnabled = probe.AuthEnabled
+		st.TLSEnabled = probe.TLSEnabled
+	} else if insp.Readable {
+		st.AuthEnabled = insp.AuthEnabled
+		st.TLSEnabled = insp.TLSEnabled
+	}
+	if st.TLSEnabled {
+		st.MetricsURL = strings.Replace(normalizeLocalBaseURL(st.ListenAddr), "http://", "https://", 1) + "/metrics"
+	} else {
+		st.MetricsURL = normalizeLocalBaseURL(st.ListenAddr) + "/metrics"
+	}
+	switch {
+	case st.AuthEnabled && st.AuthUsers > 0:
+		st.AuthNote = fmt.Sprintf("Basic Auth ON (%d usr)", st.AuthUsers)
+	case st.AuthEnabled:
+		st.AuthNote = "Basic Auth ON"
+	case !ownDaemon && insp.PermissionDenied:
+		st.AuthNote = "protegido (0600 solo root)"
+	case insp.Exists && insp.Err != nil:
+		st.AuthNote = "error en " + insp.Path
+	default:
+		st.AuthNote = "OFF (sin clave en " + insp.Path + ")"
 	}
 
 	if !st.Active && !ownDaemon && !telemetry.IsAddrAvailable(st.ListenAddr) {

@@ -73,16 +73,38 @@ func renderDaemonView(
 		pidStr = fmt.Sprintf("%d", ds.PID)
 	}
 
+	secAuth := ncYellowStyle.Render("Auth OFF")
+	if ds.AuthEnabled {
+		if ds.AuthUsers > 0 {
+			secAuth = StatusRunningStyle.Render(fmt.Sprintf("Basic Auth ON (%d)", ds.AuthUsers))
+		} else {
+			secAuth = StatusRunningStyle.Render("Basic Auth ON")
+		}
+	} else if strings.Contains(ds.AuthNote, "protegido") {
+		secAuth = ncDimStyle.Render("0600 (solo root)")
+	}
+	secTLS := ncDimStyle.Render("HTTP")
+	if ds.TLSEnabled {
+		secTLS = StatusRunningStyle.Render("HTTPS/TLS")
+	}
+	cfgPath := ds.WebConfigPath
+	if cfgPath == "" {
+		cfgPath = "/etc/dockeretior.conf"
+	}
+	cfgAvail := max(12, width-4-34)
+	secLine := ncWhiteStyle.Render("Seguridad: ") + secAuth + ncWhiteStyle.Render(" │ ") + secTLS + ncDimStyle.Render(" │ "+truncateString(cfgPath, cfgAvail))
+
 	cardLines := []string{
 		ncWhiteStyle.Render(fmt.Sprintf("Backend : %-18s  Estado  : ", string(ds.Backend))) + activeStr,
 		ncWhiteStyle.Render("Arranque: ") + enabledStr + ncWhiteStyle.Render(fmt.Sprintf("    PID : %s", pidStr)),
 		ncPlainStyle.Render(fmt.Sprintf("Unidad  : %s (%s)", unitStr, installedLabel)),
 		ncPlainStyle.Render(fmt.Sprintf("Endpoint: %s  Healthz : ", ds.MetricsURL)) + healthCheckText(ds.HealthOK),
+		secLine,
 	}
-	cardHeight := 6
+	cardHeight := 7
 	if ds.PortOccupied {
 		cardLines = append(cardLines, ncYellowStyle.Render(fmt.Sprintf("⚠ Puerto %s ocupado — libre: %s ([p] cambiar)", addr, ds.SuggestedAddr)))
-		cardHeight = 7
+		cardHeight = 8
 	}
 	statusBox := DrawDoubleBox("ESTADO DEL SERVICIO", cardLines, width, cardHeight, NCYellow, NCBrightCyan, NCBlue)
 	statusBoxLines := strings.Split(statusBox, "\n")

@@ -33,6 +33,7 @@ install -D -m 0755 bin/%{name} %{buildroot}%{_bindir}/%{name}
 ln -s %{name} %{buildroot}%{_bindir}/dockereitor
 install -D -m 0644 packaging/systemd/dockeretior.service %{buildroot}%{_unitdir}/dockeretior.service
 install -D -m 0644 packaging/config/dockeretior.env %{buildroot}%{_sysconfdir}/sysconfig/dockeretior
+install -D -m 0600 packaging/config/dockeretior.conf %{buildroot}%{_sysconfdir}/dockeretior.conf
 install -D -m 0644 packaging/profile/zz-dockeretior.sh %{buildroot}%{_sysconfdir}/profile.d/zz-dockeretior.sh
 install -D -m 0644 LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 0644 README.md %{buildroot}%{_docdir}/%{name}/README.md
@@ -54,6 +55,7 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %{_bindir}/dockereitor
 %{_unitdir}/dockeretior.service
 %config(noreplace) %{_sysconfdir}/sysconfig/dockeretior
+%attr(0600,root,root) %config(noreplace) %{_sysconfdir}/dockeretior.conf
 %config(noreplace) %{_sysconfdir}/profile.d/zz-dockeretior.sh
 
 %changelog
