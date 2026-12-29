@@ -966,12 +966,13 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Error screen limited controls (allow offline Compose, menu, daemon, or retry)
 		if m.err != nil && m.state == viewContainers {
 			switch {
-			case msg.Type == tea.KeyF10 || key == "f10" || key == "q" || key == "0" || key == "esc":
+			case msg.Type == tea.KeyEsc || key == "esc" || key == "m":
+				m.state = viewMenu
+				m.statusMsg = ""
+				return m, m.refreshDaemonStatusCmd()
+			case msg.Type == tea.KeyF10 || key == "f10" || key == "q" || key == "0":
 				m.fullExitRequested = !m.supervisorMode
 				return m, tea.Quit
-			case key == "m":
-				m.state = viewMenu
-				return m, m.refreshDaemonStatusCmd()
 			case key == "o":
 				m.openSubView(viewDaemon)
 				m.daemonScroll = 0
@@ -1284,7 +1285,12 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if msg.Type == tea.KeyF10 || key == "f10" || key == "q" || key == "0" || key == "esc" {
+		if msg.Type == tea.KeyEsc || key == "esc" {
+			m.state = viewMenu
+			m.statusMsg = ""
+			return m, m.refreshDaemonStatusCmd()
+		}
+		if msg.Type == tea.KeyF10 || key == "f10" || key == "q" || key == "0" {
 			m.fullExitRequested = !m.supervisorMode
 			return m, tea.Quit
 		}

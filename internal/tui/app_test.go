@@ -436,6 +436,41 @@ func TestMainMenuResidentVsQuitResident(t *testing.T) {
 	}
 }
 
+func TestContainersEscReturnsToMainMenu(t *testing.T) {
+	stub := &stubDockerAPI{}
+	m := NewAppWithMode(stub, ".", true)
+	m.width, m.height = 100, 30
+
+	// F2 enters viewContainers
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyF2})
+	got := u.(AppModel)
+	if got.state != viewContainers {
+		t.Fatalf("expected F2 to open viewContainers, got %d", got.state)
+	}
+
+	// Esc returns to viewMenu (not quitting TUI/supervisor)
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.state != viewMenu {
+		t.Fatalf("expected Esc from viewContainers to return to viewMenu, got %d", got.state)
+	}
+	if got.ShouldExitSupervisor() {
+		t.Errorf("expected ShouldExitSupervisor=false after Esc from viewContainers")
+	}
+
+	// Offline Docker error screen on viewContainers: Esc also returns to viewMenu
+	got.state = viewContainers
+	got.err = context.DeadlineExceeded
+	u, _ = got.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	got = u.(AppModel)
+	if got.state != viewMenu {
+		t.Fatalf("expected Esc from offline viewContainers to return to viewMenu, got %d", got.state)
+	}
+	if got.ShouldExitSupervisor() {
+		t.Errorf("expected ShouldExitSupervisor=false after Esc from offline viewContainers")
+	}
+}
+
 func TestSystemInfoAndScrollViews(t *testing.T) {
 	stub := &stubDockerAPI{
 		containers: []types.Container{

@@ -132,8 +132,9 @@ Capturas reales renderizadas desde `dockeretior v1.6.1` (paleta clásica DOS de 
 | <kbd>F7</kbd> | <kbd>p</kbd> / <kbd>7</kbd> | Pausar / Reanudar |
 | <kbd>F8</kbd> | <kbd>x</kbd> / <kbd>8</kbd> | Borrar contenedor (`y` confirmar, `f` forzar) |
 | <kbd>F9</kbd> | <kbd>i</kbd> / <kbd>9</kbd> | Inspect JSON (con scroll) |
-| <kbd>F10</kbd> | <kbd>q</kbd> / <kbd>Esc</kbd> | Ocultar / Volver a la shell (reanuda aquí) |
-| <kbd>w</kbd> / <kbd>n</kbd> / <kbd>a</kbd> / <kbd>c</kbd> / <kbd>o</kbd> / <kbd>d</kbd> / <kbd>m</kbd> | | Análisis de Red / Notepad / AutoDoctor / Compose / Daemon OTel / Info / Menú |
+| <kbd>Esc</kbd> | <kbd>m</kbd> | **Volver al Menú Principal** |
+| <kbd>F10</kbd> | <kbd>q</kbd> | Ocultar / Volver a la shell (reanuda aquí) |
+| <kbd>w</kbd> / <kbd>n</kbd> / <kbd>a</kbd> / <kbd>c</kbd> / <kbd>o</kbd> / <kbd>d</kbd> | | Análisis de Red / Notepad / AutoDoctor / Compose / Daemon OTel / Info |
 
 ---
 
@@ -211,7 +212,7 @@ brew services start dockeretior
 
 ```bash
 # macOS Apple Silicon (M1 / M2 / M3 / M4)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.1/dockeretior-darwin-arm64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.2/dockeretior-darwin-arm64.tar.gz
 tar -xzf dockeretior-darwin-arm64.tar.gz
 sudo install -m 755 dockeretior-darwin-arm64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
@@ -219,7 +220,7 @@ sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor
 # sudo xattr -d com.apple.quarantine /usr/local/bin/dockeretior
 
 # Linux Intel (x86_64 / amd64 - estático sin GLIBC)
-curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.1/dockeretior-linux-amd64.tar.gz
+curl -LO https://github.com/mario-ezquerro/dockeretior/releases/download/v1.7.2/dockeretior-linux-amd64.tar.gz
 tar -xzf dockeretior-linux-amd64.tar.gz
 sudo install -m 755 dockeretior-linux-amd64 /usr/local/bin/dockeretior
 sudo ln -sf /usr/local/bin/dockeretior /usr/local/bin/dockereitor

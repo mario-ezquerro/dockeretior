@@ -74,7 +74,7 @@ func renderContainersDashboard(
 		healthPart = fmt.Sprintf(" │ Salud %d/100 [a]", healthReport.HealthScore)
 	}
 	topLeft := fmt.Sprintf(" DOCKERETIOR %s │ %s", filterTag, countStr)
-	topRight := fmt.Sprintf("[w:Red] [n:Notepad] [m:Menú]%s ", healthPart)
+	topRight := fmt.Sprintf("[w:Red] [n:Notepad] [Esc:Menú]%s ", healthPart)
 	padTop := width - runewidth.StringWidth(topLeft) - runewidth.StringWidth(topRight)
 	topText := topLeft
 	if padTop > 0 {
@@ -205,7 +205,7 @@ func fitModalFrameBg(headerLine, modal, bottomBar string, width, height int, bg 
 // placing bottomBar on the last row. Falls back to fitModalFrameBg when bg is nil.
 func fitModalFrameOverlay(modal, bottomBar string, bg *vtscreen.Snapshot, width, height int) string {
 	if bg == nil {
-		hdr := ncFillSpan(" DOCKERETIOR v1.7.1 ", width, ncTopBarStyle)
+		hdr := ncFillSpan(" DOCKERETIOR v1.7.2 ", width, ncTopBarStyle)
 		return fitModalFrameBg(hdr, modal, bottomBar, width, height, NCBlack)
 	}
 	canvasH := height - 1
