@@ -1,30 +1,30 @@
 class Dockeretior < Formula
   desc "Interactive Docker/Compose TUI with AutoDoctor and headless OpenTelemetry/Prometheus exporter"
   homepage "https://github.com/mario-ezquerro/dockeretior"
-  version "1.7.2"
+  version "1.7.3"
   license "MIT"
 
   on_macos do
     on_arm do
       url "https://github.com/mario-ezquerro/dockeretior/releases/download/v#{version}/dockeretior-darwin-arm64.tar.gz"
-      sha256 "511a1a9af9c90b192e7366ecd3eb96f37ad18e9fc5bd48acb2f9446c4abf95ba"
+      sha256 "35667f51b0687914cd3ece7855976f2fca5d8a7a8f38d6b77ceb8eb9a37a1b3f"
     end
 
     on_intel do
       url "https://github.com/mario-ezquerro/dockeretior/releases/download/v#{version}/dockeretior-darwin-amd64.tar.gz"
-      sha256 "32bc1f8fd50ba4057ad95eea4e208265e4b0c6203adcad14e8ebbc111063f9b1"
+      sha256 "107bdce9b7402dc67f197123a7ae753b1d855ee6447dbaf7e0abc59385793349"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/mario-ezquerro/dockeretior/releases/download/v#{version}/dockeretior-linux-arm64.tar.gz"
-      sha256 "1a52dcf9d0ef6ee119cbfbbfbf641914875fcf1461acdf5fd5f6ffbef1cdf665"
+      sha256 "4702be14de096bd4ea13766b1150d52825323dc0e4b8848ce8fe98096959960e"
     end
 
     on_intel do
       url "https://github.com/mario-ezquerro/dockeretior/releases/download/v#{version}/dockeretior-linux-amd64.tar.gz"
-      sha256 "e24055a672e6772f67b8303030e5d001cb13b8a2ce1f19b617c93b55e935f405"
+      sha256 "53d54f0ca1836a7c17eb0f5e25a3113976d76949393f1bc8f636653362ce1ca5"
     end
   end
 
