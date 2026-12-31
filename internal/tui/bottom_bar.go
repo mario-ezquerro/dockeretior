@@ -147,7 +147,7 @@ func RenderHelpModal(width int) string {
 	}
 
 	lines := []string{
-		titleStyle.Render("DOCKERETIOR v1.7.2 - ATAJOS DE TECLADO"),
+		titleStyle.Render("DOCKERETIOR v1.7.3 - ATAJOS DE TECLADO"),
 		ncDividerSentinel,
 		secStyle.Render(" Menú Principal (F1-F10) y Residente SSH:"),
 		formatRow("Ctrl+\\ / F12", "Mostrar u ocultar menú (conserva pantalla actual)"),

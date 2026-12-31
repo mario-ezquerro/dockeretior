@@ -1,5 +1,5 @@
 Name:           dockeretior
-Version:        1.7.2
+Version:        1.7.3
 Release:        1%{?dist}
 Summary:        Docker & Compose TUI with Network Analysis, Notepad, AutoDoctor and OpenTelemetry/Prometheus Exporter
 License:        MIT
@@ -59,7 +59,7 @@ install -D -m 0644 docs/PROMETHEUS.md %{buildroot}%{_docdir}/%{name}/PROMETHEUS.
 %config(noreplace) %{_sysconfdir}/profile.d/zz-dockeretior.sh
 
 %changelog
-* Tue Dec 29 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.7.2-1
+* Thu Dec 31 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.7.3-1
 - Al pulsar Esc en Contenedores y Métricas (F2), tanto en vista normal como sin conexión a Docker, vuelve al Menú Principal como el resto de opciones (F10/q siguen ocultando a la shell)
 
 * Tue Dec 29 2026 Mario Ezquerro Saenz <mario-ezquerro@users.noreply.github.com> - 1.7.1-1
