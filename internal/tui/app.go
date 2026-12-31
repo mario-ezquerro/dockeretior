@@ -167,6 +167,7 @@ type AppModel struct {
 	sysInfo            system.Info
 	statusMsg          string
 	confirmDelete      bool
+	confirmComposeDown bool
 	showHelp           bool
 	fullExitRequested  bool
 	disableAutoAlerts  bool
@@ -1039,6 +1040,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Sub-view: Compose
 		if m.state == viewCompose {
+			if m.confirmComposeDown && key != "d" {
+				m.confirmComposeDown = false
+			}
 			if key == "q" || key == "esc" {
 				if m.composeOutput != "" {
 					m.composeOutput = ""
@@ -1074,11 +1078,18 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if key == "u" && m.selectedProj != nil && !m.isComposeRunning {
+				m.confirmComposeDown = false
 				m.isComposeRunning = true
 				m.statusMsg = fmt.Sprintf("⚡ Ejecutando docker compose up -d (%s)...", m.selectedProj.FileName)
 				return m, m.runComposeCmd(m.selectedProj.FilePath, "up", "-d")
 			}
 			if key == "d" && m.selectedProj != nil && !m.isComposeRunning {
+				if !m.confirmComposeDown {
+					m.confirmComposeDown = true
+					m.statusMsg = "Confirma Compose down: pulsa d otra vez; Esc cancela."
+					return m, nil
+				}
+				m.confirmComposeDown = false
 				m.isComposeRunning = true
 				m.statusMsg = fmt.Sprintf("⚡ Ejecutando docker compose down (%s)...", m.selectedProj.FileName)
 				return m, m.runComposeCmd(m.selectedProj.FilePath, "down")

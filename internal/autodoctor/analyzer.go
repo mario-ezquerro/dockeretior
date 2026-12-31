@@ -87,7 +87,17 @@ func RunAuditWithOptions(ctx context.Context, cli docker.API, opts AuditOptions)
 	}
 
 	// 2. Containers Inspection and Deep Diagnostics (single inspect per container)
-	containers, _ := cli.ListContainers(ctx, true)
+	containers, containerListErr := cli.ListContainers(ctx, true)
+	if containerListErr != nil {
+		issues = append(issues, Issue{
+			ID: "container_list_failed", Category: CategoryContainer, Severity: SeverityCritical,
+			Title: "No se pudo consultar la lista de contenedores", Target: "Docker Host",
+			Description:    "La auditoría no pudo enumerar los contenedores del daemon.",
+			RootCause:      containerListErr.Error(),
+			Recommendation: "Comprueba el estado del daemon Docker y los permisos del socket.",
+			Timestamp:      now,
+		})
+	}
 	report.ContainersTotal = len(containers)
 
 	var runningCount, stoppedCount int
@@ -389,12 +399,24 @@ func RunAuditWithOptions(ctx context.Context, cli docker.API, opts AuditOptions)
 				Timestamp:          now,
 			})
 		}
+	} else {
+		issues = append(issues, Issue{
+			ID: "storage_audit_failed", Category: CategoryStorage, Severity: SeverityWarning,
+			Title: "No se pudo consultar el almacenamiento Docker", Target: "Docker Storage",
+			Description:    "El informe no tiene datos suficientes para estimar el espacio usado o recuperable.",
+			RootCause:      err.Error(),
+			Recommendation: "Vuelve a ejecutar el diagnóstico y comprueba que el daemon Docker responde.",
+			Timestamp:      now,
+		})
 	}
 
 	// 4. Subsystems Status Generation
 	storageSev := SeverityOK
 	storageSummary := fmt.Sprintf("Espacio Docker optimizado (%s en uso).", docker.FormatBytes(uint64(max(int64(0), report.Storage.TotalDockerBytes))))
-	if report.Storage.TotalReclaimableBytes > 20*1024*1024*1024 {
+	if err != nil {
+		storageSev = SeverityWarning
+		storageSummary = "No se pudo consultar el almacenamiento Docker."
+	} else if report.Storage.TotalReclaimableBytes > 20*1024*1024*1024 {
 		storageSev = SeverityCritical
 		storageSummary = fmt.Sprintf("%s recuperables en caché e imágenes sin uso.", docker.FormatBytes(uint64(max(int64(0), report.Storage.TotalReclaimableBytes))))
 	} else if report.Storage.TotalReclaimableBytes > 5*1024*1024*1024 {
@@ -404,7 +426,10 @@ func RunAuditWithOptions(ctx context.Context, cli docker.API, opts AuditOptions)
 
 	containersSev := SeverityOK
 	containersSummary := fmt.Sprintf("%d contenedores activos y estables.", runningCount)
-	if restartLoopCount > 0 || oomCount > 0 || execErrCount > 0 {
+	if containerListErr != nil {
+		containersSev = SeverityCritical
+		containersSummary = "No se pudo consultar la lista de contenedores."
+	} else if restartLoopCount > 0 || oomCount > 0 || execErrCount > 0 {
 		containersSev = SeverityCritical
 		containersSummary = fmt.Sprintf("%d con fallo crítico (reinicios/OOM/entrypoint).", restartLoopCount+oomCount+execErrCount)
 	} else if unhealthyCount > 0 {
@@ -495,7 +520,18 @@ func RunAuditWithOptions(ctx context.Context, cli docker.API, opts AuditOptions)
 				State:        c.State,
 			}
 		}
-		_ = histStore.RecordSnapshot(snap)
+		if containerListErr == nil && err == nil {
+			if histErr := histStore.RecordSnapshot(snap); histErr != nil {
+				issues = append(issues, Issue{
+					ID: "history_write_failed", Category: CategoryHost, Severity: SeverityWarning,
+					Title: "No se pudo guardar el histórico", Target: "Histórico local",
+					Description:    "Las tendencias de esta auditoría podrían no persistir para próximas ejecuciones.",
+					RootCause:      histErr.Error(),
+					Recommendation: "Comprueba los permisos y el espacio disponible en ~/.dockeretior.",
+					Timestamp:      now,
+				})
+			}
+		}
 		trends := histStore.AnalyzeTrends()
 		report.Trends = trends
 

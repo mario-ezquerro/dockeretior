@@ -2,6 +2,7 @@ package autodoctor
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
@@ -23,10 +24,12 @@ type fakeDockerAPI struct {
 	inspects   map[string]types.ContainerJSON
 	metrics    map[string]*docker.ContainerMetrics
 	diskUsage  types.DiskUsage
+	listErr    error
+	diskErr    error
 }
 
 func (f *fakeDockerAPI) ListContainers(context.Context, bool) ([]types.Container, error) {
-	return f.containers, nil
+	return f.containers, f.listErr
 }
 func (f *fakeDockerAPI) RestartContainer(context.Context, string) error { return nil }
 func (f *fakeDockerAPI) StopContainer(context.Context, string) error    { return nil }
@@ -61,7 +64,7 @@ func (f *fakeDockerAPI) ServerInfo(context.Context) (system.Info, error) {
 	return f.serverInfo, nil
 }
 func (f *fakeDockerAPI) DiskUsage(context.Context) (types.DiskUsage, error) {
-	return f.diskUsage, nil
+	return f.diskUsage, f.diskErr
 }
 func (f *fakeDockerAPI) PruneUnused(context.Context) (uint64, error) { return 0, nil }
 func (f *fakeDockerAPI) Close() error                                { return nil }
@@ -95,6 +98,31 @@ func TestComputeHealthScore(t *testing.T) {
 func TestNilClientAudit(t *testing.T) {
 	if _, err := RunAudit(context.Background(), nil); err == nil {
 		t.Errorf("expected error when running audit with nil client")
+	}
+}
+
+func TestAuditReportsContainerAndStorageQueryFailures(t *testing.T) {
+	api := &fakeDockerAPI{
+		listErr: errors.New("list unavailable"),
+		diskErr: errors.New("disk unavailable"),
+	}
+	report, err := RunAuditWithOptions(context.Background(), api, AuditOptions{DisableHistory: true})
+	if err != nil {
+		t.Fatalf("RunAuditWithOptions failed: %v", err)
+	}
+
+	statuses := make(map[string]SubsystemStatus)
+	for _, subsystem := range report.Subsystems {
+		statuses[subsystem.Name] = subsystem
+	}
+	if statuses["Contenedores"].Status != SeverityCritical {
+		t.Errorf("container status = %s, want CRITICAL", statuses["Contenedores"].Status)
+	}
+	if statuses["Almacenamiento"].Status != SeverityWarning {
+		t.Errorf("storage status = %s, want WARNING", statuses["Almacenamiento"].Status)
+	}
+	if statuses["Almacenamiento"].Summary == "" {
+		t.Error("expected storage failure summary")
 	}
 }
 

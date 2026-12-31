@@ -74,6 +74,17 @@ func TestHistoryRecordingAndTrends(t *testing.T) {
 	if info.Mode().Perm() != 0600 {
 		t.Errorf("expected history file perm 0600, got %o", info.Mode().Perm())
 	}
+	if err := os.Chmod(storePath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	store = LoadHistory(storePath)
+	info, err = os.Stat(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("expected loaded history file perm 0600, got %o", info.Mode().Perm())
+	}
 
 	trends1 := store.AnalyzeTrends()
 	trends2 := store.AnalyzeTrends()

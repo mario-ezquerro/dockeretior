@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -164,10 +165,13 @@ func ParseComposeFile(path string) (*ComposeProject, error) {
 
 // ExecuteCommand runs a docker compose subcommand against a specific compose file.
 func ExecuteCommand(ctx context.Context, composeFile string, args ...string) (string, error) {
+	commandCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
 	cmdArgs := []string{"compose", "-f", composeFile}
 	cmdArgs = append(cmdArgs, args...)
 
-	cmd := exec.CommandContext(ctx, "docker", cmdArgs...)
+	cmd := exec.CommandContext(commandCtx, "docker", cmdArgs...)
 	// Run command inside the compose file directory
 	cmd.Dir = filepath.Dir(composeFile)
 

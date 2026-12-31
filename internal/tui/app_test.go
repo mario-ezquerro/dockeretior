@@ -347,6 +347,24 @@ func TestComposeUsesSeparateCursor(t *testing.T) {
 	}
 }
 
+func TestComposeDownRequiresSecondConfirmation(t *testing.T) {
+	m := newTestContainersModel(&stubDockerAPI{}, false)
+	m.state = viewCompose
+	m.selectedProj = &compose.ComposeProject{FilePath: "/tmp/compose.yml", FileName: "compose.yml"}
+
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	first := updated.(AppModel)
+	if cmd != nil || !first.confirmComposeDown || first.isComposeRunning {
+		t.Fatalf("first d should only request confirmation; model=%+v cmd=%v", first, cmd)
+	}
+
+	updated, cmd = first.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	second := updated.(AppModel)
+	if cmd == nil || second.confirmComposeDown || !second.isComposeRunning {
+		t.Fatalf("second d should launch Compose down; model=%+v cmd=%v", second, cmd)
+	}
+}
+
 func TestSupervisorExitSemantics(t *testing.T) {
 	stub := &stubDockerAPI{}
 

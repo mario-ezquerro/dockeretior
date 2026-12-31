@@ -161,8 +161,18 @@ func TestConfigLoadAndSavePermissions(t *testing.T) {
 	if info.Mode().Perm() != 0600 {
 		t.Errorf("expected config file mode 0600, got %o", info.Mode().Perm())
 	}
+	if err := os.Chmod(cfgPath, 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	loaded := LoadAlertConfig(cfgPath)
+	info, err = os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("expected loaded config mode 0600, got %o", info.Mode().Perm())
+	}
 	if !loaded.Enabled || loaded.ServerName != "custom-server-01" || loaded.TelegramChatID != "-100123456789" {
 		t.Errorf("loaded config mismatch: %+v", loaded)
 	}

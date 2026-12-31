@@ -55,6 +55,7 @@ func configDir() string {
 	}
 	dir := filepath.Join(home, ".dockeretior")
 	_ = os.MkdirAll(dir, 0700)
+	_ = os.Chmod(dir, 0700)
 	return dir
 }
 
@@ -88,6 +89,7 @@ func LoadAlertConfig(customPath string) AlertConfig {
 	data, err := os.ReadFile(path)
 	if err == nil {
 		_ = json.Unmarshal(data, &cfg)
+		_ = os.Chmod(path, 0600)
 	}
 
 	return cfg
